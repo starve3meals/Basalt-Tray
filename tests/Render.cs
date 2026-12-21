@@ -87,6 +87,10 @@ namespace BasaltTray
                 f.Display(v3);
                 Check(!primary.IsEnabled,"交接时禁用控制");
                 Capture(f,"handoff");
+                f.Display(new View(Mode.Draining,ActionKind.None,s,"等待已接收任务"));
+                Check(!f.Part<Button>("Quit").IsEnabled,"尚未完成排空时不提前结束控制进程");
+                f.Display(v2);
+                Check(f.Part<Button>("Quit").IsEnabled,"核对结束后允许带暂停退出");
                 f.Theme(false);f.UpdateOptions(30,false);
                 f.Display(new View(Mode.Offline,ActionKind.Start,null,"服务未运行，可手动启动"));
                 Check(!f.Part<Button>("OpenPanel").IsEnabled && primary.IsEnabled,"离线不打开管理网页");

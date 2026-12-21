@@ -192,6 +192,7 @@ namespace BasaltTray
         {
             if (exiting) return;
             working = true;
+            if (atLogin) acting = true;
             Task.Run(() => {
                 try { return control.Step(click,atLogin); }
                 catch (Exception ex)

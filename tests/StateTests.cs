@@ -15,7 +15,7 @@ namespace BasaltTray
             internal long Time = 1100;
             internal Controller Engine;
             internal bool Occupied, Refuse, FailPause, Stuck, TakeOver;
-            internal int Pauses, Starts, Resumes, Unloads, Locks;
+            internal int Pauses, Starts, Resumes, Unloads, Locks, Delays;
             internal long? Used = 22000;
             private bool held;
             internal Action OnLock;
@@ -47,11 +47,15 @@ namespace BasaltTray
             public Snapshot Read()
             {
                 return new Snapshot {Instance=Data.Instance,Model=Data.Model,Started=Data.Started,
-                    Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,
+                    Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,InFlight=Data.InFlight,
                     Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests};
             }
             public long? Dedicated(Snapshot s) { return Used; }
-            public void Start() { RequireLock(null); Starts++; }
+            public void Start()
+            {
+                RequireLock(null); Starts++;
+                if (Delays>0) Basalt.WaitForBinding(()=>{RequireLock(null);return --Delays==0;},ms=>false,5000);
+            }
             public void Unload(Snapshot s)
             {
                 RequireLock(s); Unloads++;
@@ -115,9 +119,13 @@ namespace BasaltTray
             Check(r.Run().Mode==Mode.Handoff && r.Unloads==0,"锁内出现占用记录");
 
             r=new Rig();r.Data.Instance="";
+            r.Delays=3;
             var start=r.Run();
             Check(start.Mode==Mode.Offline && r.Starts==0,"离线不自拉起");
             Check(r.Engine.Step(null,true).Mode==Mode.Starting && r.Starts==1,"登录静默启动一次");
+            Check(r.Delays==0 && r.Locks==1,"确认监听前保持同一把锁");
+            Reject<IOException>(()=>Basalt.WaitForBinding(()=>false,ms=>true,1000),"进程在监听前退出");
+            Reject<TimeoutException>(()=>Basalt.WaitForBinding(()=>false,ms=>false,0),"启动等待有上限");
             r.Run(start);r.Time+=60;
             Check(r.Run().Mode==Mode.Offline && r.Starts==1,"启动失败不死循环");
             r.Run(r.Look());Check(r.Starts==2,"用户可以重试");
@@ -132,11 +140,11 @@ namespace BasaltTray
             r=new Rig();r.Data.Paused=true;
             Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.None,"外部暂停无法托盘恢复");
 
-            r=new Rig();r.Data.Busy=true;
+            r=new Rig();r.Data.Busy=true;r.Data.InFlight=1;
             Check(r.Run(r.Look()).Mode==Mode.Draining && r.Pauses==1,"先停新请求");
             r.Time+=500;
             Check(r.Run().Action==ActionKind.None && r.Pauses==1,"长推理不强制释放");
-            r.Data.Busy=false;
+            r.Data.Busy=false;r.Data.InFlight=0;r.Data.Last=r.Time;
             Check(r.Run().Mode==Mode.Draining && r.Pauses==2,"长任务结束后自动释放并等待读数");
             r.Time+=3;
             var resume=r.Run();
@@ -153,6 +161,22 @@ namespace BasaltTray
             Check(r.Run(r.Look()).Action==ActionKind.Resume && !r.Data.Loaded,"待命时也能阻止后台请求");
             r.Data.Instance="server-B";
             Check(r.Run().Mode==Mode.External && r.Store.Owner==null,"暂停后换进程不能继承");
+            r=new Rig();r.Run(r.Look());r.Restart();r.Data.Requests++;r.Data.Last++;
+            Check(r.Run().Mode==Mode.External && r.Resumes==0 && r.Store.Owner==null,
+                "计量期间重开不能接管已发生新活动的外部暂停");
+            r=new Rig();r.Run(r.Look());r.Restart();r.Data.Loaded=true;r.Time+=10;
+            Check(r.Run().Mode==Mode.External && r.Pauses==1,"计量期间外部再次暂停并保留权重不能自动卸载");
+            r=new Rig();r.Run(r.Look());r.Restart();r.Time+=4;
+            Check(r.Run().Action==ActionKind.Resume && r.Resumes==0,"计量未完成但归属不变可以重开");
+            r=new Rig();r.Data.Busy=true;r.Data.InFlight=1;r.Run(r.Look());r.Restart();
+            r.Data.Busy=false;r.Data.InFlight=0;r.Time+=30;
+            Check(r.Run().Mode==Mode.External && r.Pauses==1,"未排空即意外退出后不自动接管");
+            r=new Rig();r.Data.Busy=true;r.Data.InFlight=1;r.Run(r.Look());
+            r.Data.Busy=false;r.Data.InFlight=0;r.Time+=10;r.Data.Requests++;
+            Check(r.Run().Mode==Mode.External && r.Pauses==1,"一条正在执行的请求已计数，新增一条就不再重试");
+            r=new Rig();r.Data.Busy=true;r.Data.InFlight=2;r.Run(r.Look());
+            r.Data.Busy=false;r.Data.InFlight=0;r.Time+=10;r.Data.Requests++;
+            Check(r.Run().Mode==Mode.Draining && r.Pauses==2,"已有排队请求完成后仍能释放");
             r=new Rig();r.TakeOver=true;
             Check(r.Run(r.Look()).Mode==Mode.External && r.Store.Owner==null,"确认前已换实例");
             r=new Rig();r.FailPause=true;

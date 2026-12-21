@@ -251,7 +251,7 @@ namespace BasaltTray
             return new Snapshot {
                 Instance = stamp + "-" + Number(info,"started"),
                 Model = Convert.ToString(Value(info,"model"), Inv),
-                Started = Number(info,"started"),
+                Started = Number(info,"started"), InFlight = Number(activity,"in_flight"),
                 Loaded = Flag(info,"loaded"), Paused = Flag(info,"paused"),
                 Busy = Number(activity,"in_flight") != 0 || Number(activity,"queued") != 0 ||
                     Number(running,"running") != 0 ||
@@ -337,7 +337,20 @@ namespace BasaltTray
             Call("/v1/unload", json, expected.Instance, out stamp);
         }
 
-        /// <summary>解析受信配置，仅以本机模式无窗口启动引擎，不打开浏览器。</summary>
+        // 保持同线程的显卡锁直到实际可连接，避免 MCP 将启动中的服务误判为离线。
+        internal static void WaitForBinding(Func<bool> online, Func<int,bool> exited, int timeoutMs)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.ElapsedMilliseconds < timeoutMs)
+            {
+                bool stopped = exited(150);
+                if (online()) return;
+                if (stopped) throw new IOException("引擎已退出");
+            }
+            throw new TimeoutException("引擎未及时开始监听");
+        }
+
+        /// <summary>核对配置，后台启动本机服务并确认监听。启动失败或超时会报告异常。</summary>
         public void Start()
         {
             var cfg = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Paths.Config));
@@ -351,7 +364,11 @@ namespace BasaltTray
                 WorkingDirectory = Paths.Root, UseShellExecute = false, CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
-            using (var p = Process.Start(psi)) { if (p == null) throw new IOException("启动失败"); }
+            using (var p = Process.Start(psi))
+            {
+                if (p == null) throw new IOException("启动失败");
+                WaitForBinding(() => Read().Online, p.WaitForExit, 45000);
+            }
         }
     }
 }

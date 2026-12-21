@@ -260,12 +260,14 @@ namespace BasaltTray
             {
                 ActionKind a = shown == null ? ActionKind.None : shown.Action;
                 Part<TextBlock>("PrimaryText").Text = a == ActionKind.Resume ? "正在恢复，请稍候…" :
-                    a == ActionKind.Start ? "正在启动…" : "正在停止接单…";
+                    a == ActionKind.Start || (shown != null && shown.Mode == Mode.Starting)
+                    ? "正在启动…" : "正在停止接单…";
                 Part<ShapePath>("ActionIcon").Visibility = Visibility.Collapsed;
                 primary.IsEnabled = false;
             }
             open.IsEnabled = !work && shown != null && shown.Data.Online;
-            quit.IsEnabled = startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work;
+            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work;
+            quit.IsEnabled = !work && (shown == null || shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
         }
 
         internal void Note(string text)

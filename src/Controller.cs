@@ -33,7 +33,7 @@ namespace BasaltTray
     {
         internal string Instance = "", Model = "";
         internal bool Loaded, Paused, Busy, Loading, Held, Starting;
-        internal long Last, Started, Requests;
+        internal long Last, Started, Requests, InFlight;
         internal double Used, Total, Temperature;
         internal bool Online { get { return Instance.Length > 0; } }
         internal bool Active { get { return Busy || Loading || Held || Starting; } }
@@ -60,7 +60,10 @@ namespace BasaltTray
     {
         public string Instance { get; set; } // 进程、创建时刻及服务器启动时间组成的本地标识
         public long Since { get; set; }      // 进入暂停的 UTC 秒
-        public bool Pending { get; set; }    // 已拒绝新请求，尚待排空或卸载
+        public bool Pending { get; set; }    // 仅引擎返回 busy 时为真，与显存计量相互独立
+        public string Model { get; set; }    // 发起暂停时的模型别名
+        public string Run { get; set; }      // 未决暂停只归属于原托盘进程
+        public long Admitted { get; set; }   // 暂停前已接收的推理数
         public long Requests { get; set; }  // 暂停完成时的请求数，用于发现外部恢复
         public long Last { get; set; }      // 最后活动的 UTC 秒
         public int Attempts { get; set; }   // 本轮未排空次数，不计任务执行时长
@@ -215,6 +218,7 @@ namespace BasaltTray
         private readonly IGuard guard;
         private readonly LocalStore store;
         private readonly Func<long> seconds;
+        private readonly string run = Guid.NewGuid().ToString("N");
         private long nextStart, nextAttempt;
         private string observed = "";
         private long loadedSince;
@@ -243,7 +247,8 @@ namespace BasaltTray
             {
                 if (!s.Loaded && !s.Active)
                 {
-                    if (owner.Pending) return new View(Mode.Draining, ActionKind.None, s, "已停止接单，正在核对显存…");
+                    if (owner.Pending || owner.CheckAt > 0)
+                        return new View(Mode.Draining, ActionKind.None, s, "已停止接单，正在核对显存…");
                     long freed = (owner.Before - owner.After) ?? 0;
                     string pausedHint = freed >= 1024 ? "已释放约 " + (freed / 1024.0).ToString("0.0") + " GiB · 等待手动恢复" :
                         "模型已卸载，后台请求不会唤醒";
@@ -295,17 +300,31 @@ namespace BasaltTray
             if (!s.Online) return null;
             var claim = store.Owner;
             if (claim == null) return null;
-            if (claim.Instance != s.Instance || !s.Paused || s.Held || claim.Since > now + 60 ||
-                (!claim.Pending && (claim.Requests != s.Requests || claim.Last != s.Last || s.Loaded)))
+            // 已卸载的确认从收到响应时就生效，不能因等待显存刷新而重写活动基线。
+            // busy 尚未排空，只允许当前进程跟踪原有请求，重启后保守地交回原程序。
+            bool changed = s.Last != claim.Last || s.Requests != claim.Requests;
+            bool draining = claim.Pending && claim.Run == run && claim.Admitted > 0 &&
+                s.Last >= claim.Last && s.Requests >= claim.Requests &&
+                // Basalt 的 requests 已包含当前运行中的那一条。只有原本排队的请求还可能增加总数。
+                s.Requests - claim.Requests < claim.Admitted;
+            if (claim.Instance != s.Instance || claim.Model != s.Model || !s.Paused || s.Held ||
+                claim.Since > now + 60 || (claim.Pending && claim.Run != run) ||
+                (!claim.Pending && (s.Loaded || s.Active)) || (changed && !draining))
             {
                 store.Owner = null;
                 return null;
             }
-            if (claim.Pending && !s.Active && !s.Loaded && now >= claim.CheckAt)
+            if (claim.Pending && !s.Active && !s.Loaded)
+            {
+                claim.Pending = false; claim.Last = s.Last; claim.Requests = s.Requests;
+                claim.CheckAt = now + 2;
+                store.Owner = claim;
+            }
+            if (!claim.Pending && claim.CheckAt > 0 && now >= claim.CheckAt)
             {
                 claim.After = api.Dedicated(s);
                 if (claim.After > 512 && now - claim.CheckAt < 8) return claim;
-                claim.Pending = false; claim.Last = s.Last; claim.Requests = s.Requests;
+                claim.CheckAt = 0;
                 store.Owner = claim;
             }
             return claim;
@@ -351,14 +370,18 @@ namespace BasaltTray
                 if (action == ActionKind.Resume)
                 {
                     var check = Reconcile(fresh, now);
-                    if (check == null || check.Pending || fresh.Active || fresh.Loaded)
+                    if (check == null || check.Pending || check.CheckAt > 0 || fresh.Active || fresh.Loaded)
                         return State(fresh, now, check);
                     api.Resume(fresh);
                 }
                 else if (action == ActionKind.Pause || action == ActionKind.Finish || release)
                 {
-                    if (fresh.Paused && (owner == null || !owner.Pending || fresh.Active))
-                        return State(fresh, now, Reconcile(fresh, now));
+                    if (fresh.Paused)
+                    {
+                        owner = Reconcile(fresh, now);
+                        if (owner == null || !owner.Pending || fresh.Active || !fresh.Loaded)
+                            return State(fresh, now, owner);
+                    }
                     store.VerifyWritable();
                     long? before = fresh.Loaded ? api.Dedicated(fresh) : null;
                     if (owner != null && owner.Before > before.GetValueOrDefault()) before = owner.Before;
@@ -367,9 +390,10 @@ namespace BasaltTray
                     if (result != "unloaded" && result != "not loaded" && result != "busy")
                         throw new InvalidDataException("未能确认暂停");
                     store.Owner = new Claim {
-                        Instance = fresh.Instance, Since = release ? owner.Since : now, Pending = true,
-                        Attempts = release ? owner.Attempts + 1 : 1,
-                        Before = before, CheckAt = seconds() + (fresh.Loaded ? 2 : 0)
+                        Instance = fresh.Instance, Since = release ? owner.Since : now, Pending = result == "busy",
+                        Model = fresh.Model, Run = run, Requests = fresh.Requests, Last = fresh.Last,
+                        Admitted = fresh.InFlight, Attempts = release ? owner.Attempts + 1 : 1,
+                        Before = before, CheckAt = result == "busy" ? 0 : seconds() + (fresh.Loaded ? 2 : 0)
                     };
                 }
                 else if (idle)
