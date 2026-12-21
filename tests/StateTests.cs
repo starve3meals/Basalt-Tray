@@ -129,6 +129,20 @@ namespace BasaltTray
             r.Run(confirmed);
             Check(r.Resumes==1,"过期确认不重复恢复");
 
+            foreach (double previous in new[] { 9000.0, Double.NaN })
+            foreach (bool afterLock in new[] { false,true })
+            {
+                r = new Rig();
+                r.Data.Used = previous;
+                var click = PauseAndMeasure(r).ConfirmResume();
+                if (afterLock) r.OnLock = () => r.Data.Used = 2000;
+                else r.Data.Used = 2000;
+                Check(click.Risk!=ResumeRisk.None && r.Run(click).Mode==Mode.Ready && r.Resumes==1,
+                    "已确认后显存变充足仍执行一次恢复 " + click.Risk + (afterLock ? " 锁内" : " 排队"));
+                r.Run(click);
+                Check(r.Resumes==1,"已执行的确认不能再次使用");
+            }
+
             r = new Rig();
             paused = PauseAndMeasure(r);
             r.OnLock = () => r.Data.Used = 9000;

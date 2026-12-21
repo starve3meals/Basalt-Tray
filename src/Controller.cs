@@ -475,8 +475,9 @@ namespace BasaltTray
                     fresh.Selected = s.Selected;
                     var resume = State(fresh, now, check);
                     // 排队或等待互斥锁期间，暂停归属和其他程序的显存用量都可能变化。
-                    if (!resume.SamePause(clicked) || resume.Risk != clicked.Risk ||
-                        (resume.Risk != ResumeRisk.None && !clicked.Confirmed))
+                    // 风险已消失可直接继续。仍有风险时必须确认过当前这一类风险。
+                    if (!resume.SamePause(clicked) || (resume.Risk != ResumeRisk.None &&
+                        (!clicked.Confirmed || resume.Risk != clicked.Risk)))
                         return resume;
                     api.Resume(fresh);
                 }

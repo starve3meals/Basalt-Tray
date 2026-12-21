@@ -161,6 +161,39 @@ namespace BasaltTray
             File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
         }
 
+        private static void RepeatedClick(Flyout f)
+        {
+            var win = f.Window;
+            var d = Multi("two");
+            d.Selected = "one";
+            d.Models = new[] { d.Models[0],new ModelOption("extra","unloaded",1003,4096,false),
+                new ModelOption("another","unloaded",1004,4096,false),d.Models[1] };
+            var ready = new View(Mode.Ready,ActionKind.Pause,d,"已加载");
+            f.Display(ready);
+            Click(f.Part<Button>("ModelMenu"));
+            win.UpdateLayout();
+            var fourth = (Button)f.Part<StackPanel>("ModelChoices").Children[3];
+            var point = fourth.TranslatePoint(new Point(fourth.ActualWidth/2,fourth.ActualHeight/2),win);
+            Click(fourth);
+            f.Display(ready,ActionKind.SelectModel,d.Model);
+            d.Selected = d.Model;
+            f.Display(ready);
+            win.UpdateLayout();
+            var target = (DependencyObject)win.InputHitTest(point);
+            while (target!=null && !(target is Button)) target=VisualTreeHelper.GetParent(target);
+            Check(target==f.Part<Button>("Autorun") && ((Button)target).IsEnabled,"选模后第四行与自启动开关重叠");
+            foreach (int count in new[] { 1,2,3 })
+            {
+                var mouse = new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left) {
+                    RoutedEvent=Mouse.PreviewMouseDownEvent
+                };
+                // WPF 只允许输入管理器写入连击次数。离屏测试避免发送系统鼠标事件。
+                typeof(MouseButtonEventArgs).GetProperty("ClickCount").SetValue(mouse,count,null);
+                ((Button)target).RaiseEvent(mouse);
+                Check(mouse.Handled==(count>1),"只拦截同一次鼠标连击的后续按下 " + count);
+            }
+        }
+
         private static void ModelCards(Flyout f)
         {
             var win = f.Window;
@@ -437,6 +470,7 @@ namespace BasaltTray
                     !f.Part<TextBlock>("ModelMenuLabel").IsVisible,"单模型就绪保留名称，隐藏切换入口");
                 Confirmations(f);
                 ModelCards(f);
+                RepeatedClick(f);
                 foreach (int size in new[] {16,20,24,32,40,48})
                     using (var ready = Brand.Badge(Mode.Ready,size))
                     {

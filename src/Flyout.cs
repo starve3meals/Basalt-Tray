@@ -74,7 +74,10 @@ namespace BasaltTray
                 b.Click += delegate { SetTimer(selected); Expand(false); interval.Focus(); };
                 times.Children.Add(b);
             }
-            primary.PreviewMouseLeftButtonDown += (sender, e) => { if (e.ClickCount > 1) e.Handled = true; };
+            // 原位换页后，第二击可能落在管理入口或自启动开关上。先于控件命中处理同一次连击。
+            Window.PreviewMouseDown += (sender, e) => {
+                if (e.ChangedButton == MouseButton.Left && e.ClickCount > 1) e.Handled = true;
+            };
             primary.Click += delegate {
                 if (shown == null || !primary.IsEnabled || asking || Browsing) return;
                 Expand(false);
