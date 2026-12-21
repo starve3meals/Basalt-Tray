@@ -1,0 +1,104 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace BasaltTray
+{
+    internal static partial class Tests
+    {
+        private static void Click(Button b)
+        {
+            if (!b.IsEnabled) throw new InvalidOperationException("禁用控件不能点击");
+            b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        private static void Capture(Flyout f, string name)
+        {
+            f.Window.UpdateLayout();
+            f.Window.Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => {}));
+            int w = (int)Math.Ceiling(f.Window.ActualWidth);
+            int h = (int)Math.Ceiling(f.Window.ActualHeight);
+            Check(w==380 && h>350 && h<=600, "菜单尺寸 " + name + " " + w + " × " + h);
+            var render = new RenderTargetBitmap(w*2,h*2,192,192,PixelFormats.Pbgra32);
+            // 取窗口内容的实际尺寸和间距，外层窗口始终透明、无激活、无任务栏按钮。
+            var surface = (FrameworkElement)f.Window.Content;
+            render.Render(surface);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(render));
+            using (var stream=File.Create(Path.Combine(Dir,"previews",name+".png"))) encoder.Save(stream);
+        }
+
+        private static void Render()
+        {
+            Directory.CreateDirectory(Path.Combine(Dir,"previews"));
+            var f = new Flyout();
+            var win=f.Window;
+            win.ShowActivated=false;
+            win.Topmost=false;
+            win.Opacity=0;win.Left=-5000;win.Top=-5000;
+            int selected=30;
+            View intent=null;
+            f.SetTimer+= m=> {selected=m; f.UpdateOptions(m,true);};
+            f.Execute+=v=>intent=v;
+            var s = new Snapshot { Model="qwen4-35b-a3b", Instance="test", Loaded=true, Temperature=54, Used=22647, Total=24463 };
+            var v1 = new View(Mode.Ready,ActionKind.Pause,s,"若无新请求，约 22 分钟后卸载");
+            var v2 = new View(Mode.Paused,ActionKind.Resume,new Snapshot {
+                    Instance="test",Model=s.Model, Paused=true, Used=2180,Total=24463, Temperature=44 },
+                    "模型已卸载，后台请求不会唤醒");
+            var v3 = new View(Mode.Handoff,ActionKind.None,new Snapshot {
+                    Instance="test",Model=s.Model, Paused=true, Used=18200,Total=24463,Temperature=68 },
+                    "ComfyUI 正在接管显卡，等待交接完成");
+            try
+            {
+                f.Theme(false);f.UpdateOptions(30,true);
+                f.Display(v1);win.Show();
+                Check(!win.ShowInTaskbar && !win.ShowActivated,"无任务栏窗口");
+                var primary=f.Part<Button>("Primary");
+                Check(f.Part<TextBlock>("PrimaryText").Text=="暂停并停止显存占用" &&
+                    AutomationProperties.GetName(primary)=="暂停并停止显存占用","暂停按钮及读屏文案");
+                Capture(f,"light");
+                Click(primary);
+                Check(intent==v1,"主操作保留原意图");
+                f.Lock(true);
+                Check(!primary.IsEnabled && !f.Part<Button>("Quit").IsEnabled,"操作互锁");
+                f.Display(v1);
+                Click(f.Part<Button>("IdleMenu"));
+                Capture(f,"intervals");
+                f.Fit(340,390);win.UpdateLayout();
+                Check(win.ActualWidth<=340 && win.ActualHeight<=390,"缩小工作区完整显示");
+                f.Fit(1920,1080);win.UpdateLayout();
+                Check(Math.Abs(win.ActualWidth-380)<1,"还原正常比例");
+                var times=f.Part<UniformGrid>("Times");
+                Check(times.Children.Count==5 && times.IsVisible,"展开时长");
+                Click((Button)times.Children[4]);
+                Check(selected==0 && !times.IsVisible && f.Part<TextBlock>("Interval").Text=="从不","选择时长");
+                System.Windows.Input.Keyboard.ClearFocus();
+                f.Theme(true);f.UpdateOptions(30,true);f.Display(v2);
+                Check(f.Part<TextBlock>("QuitText").Text=="保持暂停并退出托盘" &&
+                       f.Part<TextBlock>("PrimaryText").Text=="恢复 Basalt","退出不恢复");
+                Capture(f,"dark-paused");
+                f.Display(v1);Capture(f,"dark");
+                f.Display(v3);
+                Check(!primary.IsEnabled,"交接时禁用控制");
+                Capture(f,"handoff");
+                f.Theme(false);f.UpdateOptions(30,false);
+                f.Display(new View(Mode.Offline,ActionKind.Start,null,"服务未运行，可手动启动"));
+                Check(!f.Part<Button>("OpenPanel").IsEnabled && primary.IsEnabled,"离线不打开管理网页");
+                Capture(f,"offline");
+                foreach(Mode mode in Enum.GetValues(typeof(Mode)))
+                {
+                    using(var badge=Brand.Badge(mode))
+                        Check(badge.Width>0 && Brand.Tooltip(new View(mode,ActionKind.None,s,"测试")).Length<=63,
+                              "图标与提示 " + mode);
+                }
+            }
+            finally { f.AllowClose=true; win.Close(); }
+        }
+    }
+}

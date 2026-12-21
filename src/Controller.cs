@@ -1,0 +1,392 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace BasaltTray
+{
+    // 基线与运行实例分离，私有配置、会话和提示词均不进入托盘。
+    internal static class Paths
+    {
+        internal const string Root = @"D:\Basalt";
+        internal const string Engine = Root + @"\bin\basalt.exe";
+        internal const string Config = Root + @"\basalt_config.json";
+        internal const string BaseUrl = "http://127.0.0.1:17891/";
+        internal const int Port = 17891;
+        internal const string Handoff = @"D:\ComfyUI-MCP\state\gpu-reservation.json";
+        internal const string GpuLock = @"Local\ComfyUI_MCP_31bb_gpu";
+        internal static readonly string Home = Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "BasaltTray");
+    }
+
+    internal enum Mode
+    {
+        Offline, Starting, Cold, Ready, Busy, Draining, Paused, Handoff, External, Fault
+    }
+
+    internal enum ActionKind { None, Start, Pause, Resume, Finish }
+
+    // 数据来自同一次 /v1/status。显存按整卡 MiB 显示，不能当作本程序可回收量。
+    internal sealed class Snapshot
+    {
+        internal string Instance = "", Model = "";
+        internal bool Loaded, Paused, Busy, Loading, Held, Starting;
+        internal long Last, Started, Requests;
+        internal double Used, Total, Temperature;
+        internal bool Online { get { return Instance.Length > 0; } }
+        internal bool Active { get { return Busy || Loading || Held || Starting; } }
+    }
+
+    internal sealed class View
+    {
+        internal Mode Mode;
+        internal ActionKind Action;
+        internal Snapshot Data;
+        internal string Detail;
+        internal View(Mode mode, ActionKind action, Snapshot data, string detail)
+        {
+            Mode = mode; Action = action; Data = data ?? new Snapshot(); Detail = detail;
+        }
+        internal static View Error(string detail)
+        {
+            return new View(Mode.Fault, ActionKind.None, null, detail);
+        }
+    }
+
+    // 本机暂停凭据仅在引擎明确确认托盘发出的暂停后写入。
+    internal sealed class Claim
+    {
+        public string Instance { get; set; } // 进程、创建时刻及服务器启动时间组成的本地标识
+        public long Since { get; set; }      // 进入暂停的 UTC 秒
+        public bool Pending { get; set; }    // 已拒绝新请求，尚待排空或卸载
+        public long Requests { get; set; }  // 暂停完成时的请求数，用于发现外部恢复
+        public long Last { get; set; }      // 最后活动的 UTC 秒
+        public int Attempts { get; set; }   // 本轮未排空次数，不计任务执行时长
+        public long CheckAt { get; set; }   // 最早确认显存的 UTC 秒
+        public long? Before { get; set; }   // 暂停前推理进程专用显存，MiB，取不到则为空
+        public long? After { get; set; }    // 卸载后进程专用显存，MiB，取不到则为空
+    }
+
+    internal sealed class LocalStore
+    {
+        internal static readonly int[] Choices = {5, 15, 30, 60, 0};
+        private readonly string directory;
+        private string OwnerPath { get { return Path.Combine(directory, "pause.json"); } }
+        private string IdlePath { get { return Path.Combine(directory, "idle-minutes.txt"); } }
+
+        internal LocalStore(string path) { directory = path; }
+
+        internal int Minutes
+        {
+            get
+            {
+                int n;
+                return File.Exists(IdlePath) && int.TryParse(File.ReadAllText(IdlePath), out n)
+                    && Array.IndexOf(Choices, n) >= 0 ? n : 30;
+            }
+            set
+            {
+                if (Array.IndexOf(Choices, value) < 0) throw new ArgumentOutOfRangeException("value");
+                Save(IdlePath, value.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        internal Claim Owner
+        {
+            get
+            {
+                if (!File.Exists(OwnerPath)) return null;
+                if (new FileInfo(OwnerPath).Length > 2048) throw new InvalidDataException("暂停标记异常");
+                var result = new JavaScriptSerializer().Deserialize<Claim>(File.ReadAllText(OwnerPath));
+                if (result == null || String.IsNullOrWhiteSpace(result.Instance) || result.Since <= 0)
+                    throw new InvalidDataException("暂停标记不完整");
+                return result;
+            }
+            set
+            {
+                if (value == null)
+                {
+                    if (File.Exists(OwnerPath)) File.Delete(OwnerPath);
+                }
+                else Save(OwnerPath, new JavaScriptSerializer().Serialize(value));
+            }
+        }
+
+        internal void VerifyWritable()
+        {
+            Directory.CreateDirectory(directory);
+            using (var file = new FileStream(Path.Combine(directory,Guid.NewGuid().ToString("N") + ".tmp"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose))
+                file.Flush(true);
+        }
+
+        private void Save(string p, string text)
+        {
+            Directory.CreateDirectory(directory);
+            string t = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var file = new FileStream(t, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(file))
+                {
+                    writer.Write(text); writer.Flush(); file.Flush(true);
+                }
+                if (File.Exists(p)) File.Replace(t, p, null);
+                else File.Move(t, p);
+            }
+            finally { if (File.Exists(t)) File.Delete(t); }
+        }
+    }
+
+    internal interface IService
+    {
+        Snapshot Read();
+        long? Dedicated(Snapshot expected);
+        string Pause(Snapshot expected);
+        void Resume(Snapshot expected);
+        void Unload(Snapshot expected);
+        void Start();
+    }
+
+    internal interface IGuard
+    {
+        IDisposable TryAcquire();
+        bool Reserved { get; }
+    }
+
+    // 仅与已安装 MCP 共用它的短时互斥协议。绝不代写或删除它的恢复记录。
+    internal sealed class GpuGuard : IGuard
+    {
+        private bool acquired;
+        private sealed class Grip : IDisposable
+        {
+            private Mutex mutex;
+            private readonly GpuGuard guard;
+            internal Grip(Mutex handle, GpuGuard guard)
+            {
+                mutex = handle; this.guard = guard; guard.acquired = true;
+            }
+            /// <summary>在原调用线程上释放本次取得的互斥锁与系统句柄。</summary>
+            public void Dispose()
+            {
+                if (mutex == null) return;
+                try { mutex.ReleaseMutex(); }
+                finally { guard.acquired = false; mutex.Dispose(); mutex = null; }
+            }
+        }
+
+        /// <summary>若本机 MCP 正在运行或留有交接记录则为真。无法核实文件时抛出访问错误。</summary>
+        public bool Reserved
+        {
+            get
+            {
+                // 轮询只打开已有句柄。MCP 使用零等待互斥锁，平时抢锁会让它误报显卡忙。
+                Mutex existing;
+                if (!acquired && Mutex.TryOpenExisting(Paths.GpuLock, out existing))
+                {
+                    existing.Dispose(); return true;
+                }
+                try { File.GetAttributes(Paths.Handoff); return true; }
+                catch (FileNotFoundException) { return false; }
+                catch (DirectoryNotFoundException) { return false; }
+            }
+        }
+
+        /// <summary>零等待申请交接锁，冲突时返回空。调用者须在同一线程释放。</summary>
+        public IDisposable TryAcquire()
+        {
+            var mutex = new Mutex(false, Paths.GpuLock);
+            bool held = false;
+            try
+            {
+                try { held = mutex.WaitOne(0); }
+                catch (AbandonedMutexException) { held = true; }
+                return held ? new Grip(mutex, this) : null;
+            }
+            finally { if (!held) mutex.Dispose(); }
+        }
+    }
+
+    internal sealed class Controller
+    {
+        private readonly IService api;
+        private readonly IGuard guard;
+        private readonly LocalStore store;
+        private readonly Func<long> seconds;
+        private long nextStart, nextAttempt;
+        private string observed = "";
+        private long loadedSince;
+        private bool initialized, wasShared;
+
+        internal Controller(IService api, IGuard guard, LocalStore store, Func<long> seconds)
+        {
+            this.api = api; this.guard = guard; this.store = store; this.seconds = seconds;
+        }
+
+        private static View Shared(Snapshot s)
+        {
+            return new View(Mode.Handoff, ActionKind.None, s, "ComfyUI 正在接管显卡，等待交接完成");
+        }
+
+        private View State(Snapshot s, long now, Claim owner)
+        {
+            if (!s.Online)
+                return now < nextStart
+                    ? new View(Mode.Starting, ActionKind.None, s, "正在启动本地服务…")
+                    : new View(Mode.Offline, ActionKind.Start, s, "服务未运行，可手动启动");
+            nextStart = 0;
+            if (s.Held || (s.Paused && owner == null))
+                return new View(Mode.External, ActionKind.None, s, "由其他程序暂停，请从原入口恢复");
+            if (s.Paused)
+            {
+                if (!s.Loaded && !s.Active)
+                {
+                    if (owner.Pending) return new View(Mode.Draining, ActionKind.None, s, "已停止接单，正在核对显存…");
+                    long freed = (owner.Before - owner.After) ?? 0;
+                    string pausedHint = freed >= 1024 ? "已释放约 " + (freed / 1024.0).ToString("0.0") + " GiB · 等待手动恢复" :
+                        "模型已卸载，后台请求不会唤醒";
+                    if (owner.After > 512) pausedHint = "已停止接单，进程仍占用部分显存";
+                    return new View(Mode.Paused, ActionKind.Resume, s, pausedHint);
+                }
+                bool timeout = owner.Attempts >= 5;
+                return new View(Mode.Draining, timeout && !s.Active ? ActionKind.Finish : ActionKind.None,
+                    s, s.Active ? "已暂停接单，等待当前任务结束" :
+                    (timeout ? "仍有模型占用，请重试释放" : "正在释放 Basalt 显存…"));
+            }
+            if (s.Starting) return new View(Mode.Starting, ActionKind.None, s, "正在检查本地模型…");
+            if (s.Active)
+                return new View(Mode.Busy, ActionKind.Pause, s,
+                    s.Loading ? "正在加载模型，请稍候" : "正在推理，暂停会等待本轮完成");
+            if (!s.Loaded) return new View(Mode.Cold, ActionKind.Pause, s, "模型未加载，下次请求时自动加载");
+            int minutes = store.Minutes;
+            long elapsed = Math.Max(0, now - LastEvent(s));
+            string detail = "模型已加载 · 不自动卸载";
+            if (minutes > 0)
+            {
+                long left = Math.Max(0, minutes * 60L - elapsed);
+                detail = left == 0 ? "模型已就绪，等待空闲检查" :
+                    "若无新请求，约 " + ((left + 59) / 60) + " 分钟后卸载";
+            }
+            return new View(Mode.Ready, ActionKind.Pause, s, detail);
+        }
+
+        private long LastEvent(Snapshot s)
+        {
+            return s.Last > 0 ? Math.Max(s.Last, loadedSince) : loadedSince;
+        }
+
+        private void Observe(Snapshot s, long now)
+        {
+            if (!s.Loaded || s.Paused || wasShared) { observed = ""; loadedSince = now; }
+            else if (s.Instance != observed)
+            {
+                observed = s.Instance;
+                // 首次接管运行中的服务时沿用最近一次推理时间。没有该字段则从本次发现开始计时。
+                loadedSince = !initialized && s.Last > 0 && s.Last <= now ? s.Last : now;
+            }
+            if (s.Active) loadedSince = now;
+            initialized = true;
+        }
+
+        private Claim Reconcile(Snapshot s, long now)
+        {
+            if (!s.Online) return null;
+            var claim = store.Owner;
+            if (claim == null) return null;
+            if (claim.Instance != s.Instance || !s.Paused || s.Held || claim.Since > now + 60 ||
+                (!claim.Pending && (claim.Requests != s.Requests || claim.Last != s.Last || s.Loaded)))
+            {
+                store.Owner = null;
+                return null;
+            }
+            if (claim.Pending && !s.Active && !s.Loaded && now >= claim.CheckAt)
+            {
+                claim.After = api.Dedicated(s);
+                if (claim.After > 512 && now - claim.CheckAt < 8) return claim;
+                claim.Pending = false; claim.Last = s.Last; claim.Requests = s.Requests;
+                store.Owner = claim;
+            }
+            return claim;
+        }
+
+        // 轮询和按钮共用一条串行队列。在实际操作前重新判定状态，拒绝过期的菜单选择。
+        internal View Step(View clicked = null, bool login = false, bool passive = false)
+        {
+            long now = seconds();
+            Snapshot s = api.Read();
+            Observe(s, now);
+            wasShared = guard.Reserved;
+            if (wasShared) return Shared(s);
+            Claim owner = Reconcile(s, now);
+            View v = State(s, now, owner);
+            if (passive) return v;
+            if (clicked != null && (clicked.Action != v.Action || clicked.Data.Instance != s.Instance))
+                return v;
+            ActionKind action = clicked == null ? ActionKind.None : clicked.Action;
+            bool start = (action == ActionKind.Start || login) && v.Mode == Mode.Offline;
+            bool release = owner != null && owner.Pending && v.Mode == Mode.Draining &&
+                s.Loaded && !s.Active && owner.Attempts < 5 && now >= nextAttempt;
+            int mins = store.Minutes;
+            bool idle = v.Mode == Mode.Ready && mins > 0 && now >= nextAttempt &&
+                now - LastEvent(s) >= mins * 60L;
+            if (action == ActionKind.None && !start && !release && !idle) return v;
+            using (var held = guard.TryAcquire())
+            {
+                if (held == null || guard.Reserved) { wasShared = true; return Shared(s); }
+                if (start)
+                {
+                    nextStart = now + 45;
+                    try { api.Start(); }
+                    catch { nextStart = 0; throw; }
+                    return State(s, now, owner);
+                }
+                if (!s.Online) return v;
+
+                Snapshot fresh = api.Read();
+                if (guard.Reserved) return Shared(fresh);
+                if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused || fresh.Held)
+                    return State(fresh, now, Reconcile(fresh, now));
+                if (action == ActionKind.Resume)
+                {
+                    var check = Reconcile(fresh, now);
+                    if (check == null || check.Pending || fresh.Active || fresh.Loaded)
+                        return State(fresh, now, check);
+                    api.Resume(fresh);
+                }
+                else if (action == ActionKind.Pause || action == ActionKind.Finish || release)
+                {
+                    if (fresh.Paused && (owner == null || !owner.Pending || fresh.Active))
+                        return State(fresh, now, Reconcile(fresh, now));
+                    store.VerifyWritable();
+                    long? before = fresh.Loaded ? api.Dedicated(fresh) : null;
+                    if (owner != null && owner.Before > before.GetValueOrDefault()) before = owner.Before;
+                    nextAttempt = now + 3;
+                    string result = api.Pause(fresh);
+                    if (result != "unloaded" && result != "not loaded" && result != "busy")
+                        throw new InvalidDataException("未能确认暂停");
+                    store.Owner = new Claim {
+                        Instance = fresh.Instance, Since = release ? owner.Since : now, Pending = true,
+                        Attempts = release ? owner.Attempts + 1 : 1,
+                        Before = before, CheckAt = seconds() + (fresh.Loaded ? 2 : 0)
+                    };
+                }
+                else if (idle)
+                {
+                    // 交接锁内再次确认没有标题等新请求。引擎也会对正在处理的请求拒绝卸载。
+                    if (fresh.Active || !fresh.Loaded || fresh.Last != s.Last || fresh.Requests != s.Requests ||
+                        fresh.Model != s.Model || store.Minutes != mins)
+                        return State(fresh, now, Reconcile(fresh, now));
+                    nextAttempt = now + 12;
+                    api.Unload(fresh);
+                }
+                else return v;
+                var resultState = api.Read();
+                Observe(resultState, seconds());
+                if (guard.Reserved) return Shared(resultState);
+                return State(resultState, seconds(), Reconcile(resultState, seconds()));
+            }
+        }
+    }
+}
