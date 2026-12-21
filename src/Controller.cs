@@ -411,11 +411,11 @@ namespace BasaltTray
                     store.Owner = receipt;
                     // 只有停止接单后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
                     // 不因托盘重开或显存刷新而覆盖已确认的活动基线。
-                    if (receipt.Pending || latest.Active)
+                    var ack = api.Read();
+                    if (!ack.Paused || ack.Held || ack.Instance != latest.Instance || ack.Model != latest.Model)
+                        return State(ack,now,Reconcile(ack,now));
+                    if (receipt.Requests != ack.Requests || receipt.Last != ack.Last || receipt.Admitted != ack.InFlight)
                     {
-                        var ack = api.Read();
-                        if (!ack.Paused || ack.Held || ack.Instance != latest.Instance || ack.Model != latest.Model)
-                            return State(ack,now,Reconcile(ack,now));
                         receipt.Requests = ack.Requests; receipt.Last = ack.Last; receipt.Admitted = ack.InFlight;
                         store.Owner = receipt;
                     }

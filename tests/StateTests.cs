@@ -158,6 +158,12 @@ namespace BasaltTray
                 r.Time+=3;
                 Check(r.Run().Mode==Mode.Paused && r.Run(r.Look()).Mode==Mode.Ready,"竞态请求可正常手动恢复");
             }
+            r=new Rig();r.DuringPause=()=>{r.Data.Requests++;r.Data.Last=r.Time;};
+            Check(r.Run(r.Look()).Mode==Mode.Draining && r.Store.Owner.Requests==r.Data.Requests,
+                "暂停响应前已完成的短请求也计入确认基线");
+            r.Time+=3;
+            Check(r.Run().Mode==Mode.Paused && r.Run(r.Look()).Mode==Mode.Ready,
+                "短请求在暂停前完成仍可恢复");
             r=new Rig();r.DuringCounters=()=>r.Data.Paused=true;
             Check(r.Run(r.Look()).Mode==Mode.External && r.Pauses==0,"计量期间外部暂停不覆盖");
             r=new Rig();r.Data.Busy=true;r.Data.InFlight=1;
