@@ -1,0 +1,11 @@
+/bin/
+/obj/
+/test-output/
+*.user
+*.suo
+*.log
+*.pdb
+.vs/
+*.local.json
+__pycache__/
+*.pyc
