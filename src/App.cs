@@ -30,7 +30,8 @@ namespace BasaltTray
         private View queued;
         private Flyout menu;
         private TrayIcon tray;
-        private bool working, acting, exiting;
+        private bool working, exiting;
+        private ActionKind acting;
         private long due, closedAt = -500, until;
         private string warning;
 
@@ -117,10 +118,9 @@ namespace BasaltTray
             {
                 menu = new Flyout();
                 menu.Execute += action => {
-                    if (acting || action.Action == ActionKind.None) return;
-                    acting = true;
-                    selecting = action.Target;
-                    menu.Lock(true,selecting);
+                    if (acting != ActionKind.None || action.Action == ActionKind.None) return;
+                    acting = action.Action;
+                    Paint();
                     if (working) queued = action; else Begin(action,false);
                 };
                 menu.SetTimer += minutes => {
@@ -142,12 +142,12 @@ namespace BasaltTray
                     catch (Exception ex) { Warn("无法更改自启动，请检查启动目录中的同名快捷方式。",ex); }
                 };
                 menu.Panel += delegate {
-                    if (acting) return;
+                    if (acting != ActionKind.None) return;
                     panelQueued = true;
                     if (!working) Begin(null,false);
                 };
                 menu.Closed += delegate { panelQueued=false; closedAt = clock.ElapsedMilliseconds; };
-                menu.Exit += delegate { if (!acting) Shutdown(); };
+                menu.Exit += delegate { if (acting == ActionKind.None) Shutdown(); };
             }
             Paint();
             Settings();
@@ -163,9 +163,8 @@ namespace BasaltTray
 
         private void Paint()
         {
-            menu.Display(current);
+            menu.Display(current,acting);
             if (clock.ElapsedMilliseconds < until) menu.Note(warning);
-            if (acting) menu.Lock(true,selecting);
         }
 
         private void Warn(string text, Exception ex)
@@ -177,7 +176,6 @@ namespace BasaltTray
         }
 
         private bool panelQueued;
-        private string selecting;
         private void OpenPanel()
         {
             if (!current.Data.Online) return;
@@ -194,7 +192,7 @@ namespace BasaltTray
         {
             if (exiting) return;
             working = true;
-            if (atLogin) acting = true;
+            if (atLogin) acting = ActionKind.Start;
             Task.Run(() => {
                 try { return control.Step(click,atLogin); }
                 catch (Exception ex)
@@ -214,6 +212,7 @@ namespace BasaltTray
                     var next = queued; queued = null; panelQueued = false;
                     Begin(next,false); return;
                 }
+                string selecting = click == null ? null : click.Target;
                 if (selecting!=null && (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
                     current.Data.Model!=selecting || !current.Data.Loaded))
                 {
@@ -221,8 +220,7 @@ namespace BasaltTray
                     until=clock.ElapsedMilliseconds+8500;
                 }
                 else if (selecting!=null) until=0;
-                selecting=null;
-                acting = false;
+                acting = ActionKind.None;
                 bool visible = menu != null && menu.Window.IsVisible;
                 if (visible) Paint();
                 if (panelQueued)

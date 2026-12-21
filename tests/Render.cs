@@ -61,6 +61,15 @@ namespace BasaltTray
             }
         }
 
+        private static void CheckAction(Flyout f, string status, string caption, bool enabled)
+        {
+            var button=f.Part<Button>("Primary");
+            Check(f.Part<TextBlock>("Status").Text==status &&
+                f.Part<TextBlock>("PrimaryText").Text==caption &&
+                AutomationProperties.GetName(button)==caption && button.IsEnabled==enabled,
+                "状态、按钮与读屏同步 " + status + " " + caption);
+        }
+
         private static void Render()
         {
             Directory.CreateDirectory(Path.Combine(Dir,"previews"));
@@ -77,7 +86,7 @@ namespace BasaltTray
             var v1 = new View(Mode.Ready,ActionKind.Pause,s,"若无新请求，约 22 分钟后卸载");
             var v2 = new View(Mode.Paused,ActionKind.Resume,new Snapshot {
                     Instance="test",Model=s.Model, Paused=true, Used=2180,Total=24463, Temperature=44 },
-                    "模型已卸载，后台请求不会唤醒");
+                    "已释放约 20.0 GiB · 等待手动恢复");
             var v3 = new View(Mode.Handoff,ActionKind.None,new Snapshot {
                     Instance="test",Model=s.Model, Paused=true, Used=18200,Total=24463,Temperature=68 },
                     "ComfyUI 正在接管显卡，等待交接完成");
@@ -87,14 +96,21 @@ namespace BasaltTray
                 f.Display(v1);win.Show();
                 Check(!win.ShowInTaskbar && !win.ShowActivated,"无任务栏窗口");
                 var primary=f.Part<Button>("Primary");
-                Check(f.Part<TextBlock>("PrimaryText").Text=="暂停并停止显存占用" &&
-                    AutomationProperties.GetName(primary)=="暂停并停止显存占用","暂停按钮及读屏文案");
+                CheckAction(f,"就绪","暂停并释放显存",true);
                 Capture(f,"light");
                 Click(primary);
                 Check(intent==v1,"主操作保留原意图");
-                f.Lock(true);
+                f.Display(v1,intent.Action);
+                CheckAction(f,"暂停中","正在暂停…",false);
+                Check(!f.Part<TextBlock>("Hint").Text.Contains("分钟"),"暂停时不显示旧倒计时");
                 Check(!primary.IsEnabled && !f.Part<Button>("Quit").IsEnabled,"操作互锁");
+                Capture(f,"light-pausing");
+                f.Theme(true);f.UpdateOptions(30,true);
+                CheckAction(f,"暂停中","正在暂停…",false);
+                Capture(f,"dark-pausing");
+                f.Theme(false);f.UpdateOptions(30,true);
                 f.Display(v1);
+                CheckAction(f,"就绪","暂停并释放显存",true);
                 Click(f.Part<Button>("IdleMenu"));
                 Capture(f,"intervals");
                 f.Fit(340,390);win.UpdateLayout();
@@ -107,21 +123,62 @@ namespace BasaltTray
                 Check(selected==0 && !times.IsVisible && f.Part<TextBlock>("Interval").Text=="从不","选择时长");
                 System.Windows.Input.Keyboard.ClearFocus();
                 f.Theme(true);f.UpdateOptions(30,true);f.Display(v2);
+                CheckAction(f,"已暂停","恢复 Basalt",true);
                 Check(f.Part<TextBlock>("QuitText").Text=="保持暂停并退出托盘" &&
-                       f.Part<TextBlock>("PrimaryText").Text=="恢复 Basalt","退出不恢复");
+                       f.Part<TextBlock>("Notice").Text=="恢复后可能立即加载模型，请确保显存充足。","暂停提示与退出文案");
                 Capture(f,"dark-paused");
+                f.Theme(false);f.UpdateOptions(30,true);
+                Capture(f,"light-paused");
+                f.Theme(true);f.UpdateOptions(30,true);
+                Click(primary);
+                f.Display(v2,intent.Action);
+                CheckAction(f,"恢复中","正在恢复…",false);
+                Check(!f.Part<TextBlock>("Hint").Text.Contains("等待手动恢复") &&
+                    !f.Part<Border>("NoticeBox").IsVisible,"恢复时清除旧提示");
+                Check(f.Part<TextBlock>("QuitText").Text=="退出托盘" && !f.Part<Button>("Quit").IsEnabled,
+                    "恢复过程中不再提示保持暂停且禁止退出");
+                Capture(f,"dark-resuming");
+                f.Theme(false);f.UpdateOptions(30,true);
+                CheckAction(f,"恢复中","正在恢复…",false);
+                Capture(f,"light-resuming");
+                f.Theme(true);f.UpdateOptions(30,true);
+                f.Display(View.Error("操作未确认，正在重新核对服务状态"));
+                CheckAction(f,"需检查","控制暂不可用",false);
                 f.Display(v1);Capture(f,"dark");
+                CheckAction(f,"就绪","暂停并释放显存",true);
                 f.Display(v3);
                 Check(!primary.IsEnabled,"交接时禁用控制");
                 Capture(f,"handoff");
-                f.Display(new View(Mode.Draining,ActionKind.None,s,"等待已接收任务"));
+                var r=new Rig();
+                r.Data.Busy=true;r.Data.InFlight=1;
+                f.Display(r.Run(r.Look()));
+                CheckAction(f,"暂停中","等待当前任务完成…",false);
                 Check(!f.Part<Button>("Quit").IsEnabled,"尚未完成排空时不提前结束控制进程");
-                f.Display(v2);
+                r.Data.Busy=false;r.Data.InFlight=0;
+                f.Display(r.Look());
+                CheckAction(f,"释放中","正在释放显存…",false);
+                r.Time+=4;
+                f.Display(r.Run());
+                CheckAction(f,"释放中","正在核对显存…",false);
+                r.Time+=3;
+                f.Display(r.Run());
+                CheckAction(f,"已暂停","恢复 Basalt",true);
                 Check(f.Part<Button>("Quit").IsEnabled,"核对结束后允许带暂停退出");
+                f.Display(r.Run(r.Look()));
+                CheckAction(f,"就绪","暂停并释放显存",true);
+                File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
+                f.Display(new View(Mode.Draining,ActionKind.Finish,s,"仍有模型占用，请重试释放"));
+                CheckAction(f,"释放中","继续释放显存",true);
+                Click(primary);
+                f.Display(intent,intent.Action);
+                CheckAction(f,"释放中","正在释放显存…",false);
                 f.Theme(false);f.UpdateOptions(30,false);
                 f.Display(new View(Mode.Offline,ActionKind.Start,null,"服务未运行，可手动启动"));
                 Check(!f.Part<Button>("OpenPanel").IsEnabled && primary.IsEnabled,"离线不打开管理网页");
                 Capture(f,"offline");
+                Click(primary);
+                f.Display(intent,intent.Action);
+                CheckAction(f,"启动中","正在启动…",false);
                 var pair=Multi("two");
                 pair.Selected="two"; pair.Used=s.Used; pair.Total=s.Total; pair.Temperature=53;
                 pair.Models=new[] { new ModelOption("qwen4-35b-a3b","unloaded",1000,65536,true),
@@ -148,7 +205,8 @@ namespace BasaltTray
                 Click((Button)list.Children[0]);
                 Check(intent.Action==ActionKind.SelectModel && intent.Target==pair.Models[0].Id &&
                     intent.Data==pair && !list.IsVisible,"按原快照请求精确模型");
-                f.Lock(true,intent.Target);
+                f.Display(many,intent.Action);
+                CheckAction(f,"切换中","正在切换模型…",false);
                 Check(!choose.IsEnabled && !primary.IsEnabled && !f.Part<Button>("Quit").IsEnabled &&
                     f.Part<TextBlock>("PrimaryText").Text=="正在切换模型…","切换操作互锁与进度提示");
                 f.Display(new View(Mode.Handoff,ActionKind.None,pair,"显卡交接中"));

@@ -29,6 +29,7 @@ namespace BasaltTray
         private readonly Border options, notice;
         private readonly UniformGrid times;
         private View shown;
+        private ActionKind shownAction;
         private string modelHint = "";
         private void ShowHint()
         {
@@ -154,7 +155,7 @@ namespace BasaltTray
             r["Focus"] = Brush(dark ? "#B1EFFF" : "#1487AF");
             r["NoticeColor"] = Brush(dark ? "#40311D" : "#FFF3DC");
             r["NoticeText"] = Brush(dark ? "#FFDC96" : "#804604");
-            if (shown != null) Display(shown);
+            if (shown != null) Display(shown,shownAction);
         }
 
         private void Expand(bool show)
@@ -287,7 +288,7 @@ namespace BasaltTray
             switch (v.Action)
             {
                 case ActionKind.Start: return "启动 Basalt";
-                case ActionKind.Pause: return "暂停并停止显存占用";
+                case ActionKind.Pause: return "暂停并释放显存";
                 case ActionKind.Resume: return "恢复 Basalt";
                 case ActionKind.Finish: return "继续释放显存";
             }
@@ -295,21 +296,20 @@ namespace BasaltTray
             {
                 case Mode.External: return "等待原程序恢复";
                 case Mode.Handoff: return "由 ComfyUI 管理";
-                case Mode.Draining: return v.Data.Active ? "等待任务结束" : "正在核对显存";
+                case Mode.Draining: return v.Data.Active ? "等待当前任务完成…" :
+                    v.Data.Loaded ? "正在释放显存…" : "正在核对显存…";
                 case Mode.Starting: return "正在启动";
                 default: return "控制暂不可用";
             }
         }
 
-        internal void Display(View v)
+        private void ShowBadge(Mode mode, string label = null)
         {
-            shown = v;
-            var d = v.Data;
-            var neutral = v.Mode == Mode.Cold;
-            var amber = v.Mode == Mode.Draining || v.Mode == Mode.Paused || v.Mode == Mode.External;
-            var red = v.Mode == Mode.Offline || v.Mode == Mode.Fault;
-            var blue = v.Mode == Mode.Busy || v.Mode == Mode.Starting;
-            var purple = v.Mode == Mode.Handoff;
+            var neutral = mode == Mode.Cold;
+            var amber = mode == Mode.Draining || mode == Mode.Paused || mode == Mode.External;
+            var red = mode == Mode.Offline || mode == Mode.Fault;
+            var blue = mode == Mode.Busy || mode == Mode.Starting;
+            var purple = mode == Mode.Handoff;
             string fg = dark ? (neutral?"#D2DCEA":amber?"#FFCE83":blue?"#A7D6FF":purple?"#D6C4FF":"#78E6C2") :
                 (neutral?"#53647A":amber?"#96510E":blue?"#165AAE":purple?"#6948A8":"#006A4C");
             string bg = dark ? (neutral?"#303A48":amber?"#49361D":blue?"#1A3A58":purple?"#3E305C":"#153F36") :
@@ -318,18 +318,71 @@ namespace BasaltTray
             Part<Border>("Badge").Background = Brush(bg);
             Part<System.Windows.Shapes.Ellipse>("Dot").Fill = Brush(fg);
             var badge = Part<TextBlock>("Status");
-            badge.Text = Label(v.Mode); badge.Foreground = Brush(fg);
+            badge.Text = label ?? Label(mode); badge.Foreground = Brush(fg);
+        }
+
+        // 操作期间保留真实快照，按实际点击的动作同步按钮、角标和说明。
+        private void ShowAction(View v, ActionKind action)
+        {
+            var d = v.Data;
+            string hint = v.Detail;
+            string caption = Caption(v);
+            switch (action)
+            {
+                case ActionKind.Pause:
+                    ShowBadge(Mode.Draining,"暂停中");
+                    caption = "正在暂停…";
+                    hint = d.Active ? "当前任务完成后将释放显存" : "暂停后将不再接收新请求";
+                    break;
+                case ActionKind.Resume:
+                    ShowBadge(Mode.Busy,"恢复中");
+                    caption = "正在恢复…";
+                    hint = "恢复后可接收新请求";
+                    break;
+                case ActionKind.Finish:
+                    ShowBadge(Mode.Draining);
+                    caption = "正在释放显存…";
+                    hint = "正在重试卸载模型";
+                    break;
+                case ActionKind.Start:
+                    ShowBadge(Mode.Starting);
+                    caption = "正在启动…";
+                    break;
+                case ActionKind.SelectModel:
+                    ShowBadge(Mode.Busy,"切换中");
+                    caption = "正在切换模型…";
+                    break;
+                default:
+                    ShowBadge(v.Mode, v.Mode == Mode.Draining && d.Active ? "暂停中" : null);
+                    if (v.Mode == Mode.Cold && d.Multiple && (d.Find(d.Selected)==null || !d.Find(d.Selected).Available))
+                        hint="请选择可用模型，再使用 OpenCode 跟随功能";
+                    break;
+            }
+            modelHint = hint;
+            ShowHint();
+            Part<TextBlock>("PrimaryText").Text = caption;
+            AutomationProperties.SetName(primary,caption);
+        }
+
+        internal void Display(View v, ActionKind action = ActionKind.None)
+        {
+            shown = v;
+            shownAction = action;
+            var d = v.Data;
+            bool work = action != ActionKind.None;
             var model = Part<TextBlock>("Model");
             DisplayModels(v);
             string name=d.Multiple && !d.Loaded && !d.Loading ? d.Selected : d.Model;
             model.Text = name=="" && d.Multiple ? "选择本地模型" : PrettyName(name);
             model.ToolTip = name.Length > 0 ? name : null;
             modelMenu.ToolTip = name.Length > 0 ? name : null;
-            string hint=v.Detail;
-            if (neutral && d.Multiple && (d.Find(d.Selected)==null || !d.Find(d.Selected).Available))
-                hint="请选择可用模型，再使用 OpenCode 跟随功能";
-            modelHint=hint;
-            ShowHint();
+            if (work)
+            {
+                ExpandModels(false);
+                modelMenu.IsEnabled = false;
+            }
+            choices.IsEnabled = !work;
+            ShowAction(v,action);
             Part<TextBlock>("Used").Text = d.Total > 0 ? (d.Used/1024).ToString("0.0") : "—";
             Part<TextBlock>("Capacity").Text = d.Total > 0 ? "/ " + (d.Total/1024).ToString("0.0") + " GiB" : "";
             Part<Border>("Meter").Width = d.Total > 0 ? Math.Min(296,Math.Max(0,296*d.Used/d.Total)) : 0;
@@ -338,36 +391,16 @@ namespace BasaltTray
             bool pause = v.Action == ActionKind.Pause;
             Part<ShapePath>("ActionIcon").Data = Geometry.Parse(pause ?
                 "M1,0 H6 V16 H1 Z M10,0 H15 V16 H10 Z" : "M2,0 L16,8 L2,16 Z");
-            Part<ShapePath>("ActionIcon").Visibility = v.Action == ActionKind.None ? Visibility.Collapsed : Visibility.Visible;
-            Part<TextBlock>("PrimaryText").Text = Caption(v);
-            AutomationProperties.SetName(primary,Caption(v));
-            primary.IsEnabled = v.Action != ActionKind.None;
-            open.IsEnabled = d.Online;
-            bool owned = v.Mode == Mode.Paused || v.Mode == Mode.Draining;
-            string quitLabel = owned ? "保持暂停并退出托盘" : "退出托盘";
+            primary.IsEnabled = !work && v.Action != ActionKind.None;
+            Part<ShapePath>("ActionIcon").Visibility = primary.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            bool keepPaused = action != ActionKind.Resume && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
+            string quitLabel = keepPaused ? "保持暂停并退出托盘" : "退出托盘";
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
-            Note(v.Mode == Mode.Paused ? "恢复可能立即加载模型，请先结束其他高显存任务。" : "");
-            Lock(false);
-        }
-
-        internal void Lock(bool work, string target=null)
-        {
-            if (work)
-            {
-                ActionKind a = shown == null ? ActionKind.None : shown.Action;
-                modelMenu.IsEnabled=false; choices.IsEnabled=false;
-                Part<TextBlock>("PrimaryText").Text = target!=null ? "正在切换模型…" :
-                    a == ActionKind.Resume ? "正在恢复，请稍候…" :
-                    a == ActionKind.Start || (shown != null && shown.Mode == Mode.Starting)
-                    ? "正在启动…" : "正在停止接单…";
-                Part<ShapePath>("ActionIcon").Visibility = Visibility.Collapsed;
-                primary.IsEnabled = false;
-            }
-            if (!work) choices.IsEnabled=true;
-            open.IsEnabled = !work && shown != null && shown.Data.Online;
+            Note(!work && v.Mode == Mode.Paused ? "恢复后可能立即加载模型，请确保显存充足。" : "");
+            open.IsEnabled = !work && d.Online;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work;
-            quit.IsEnabled = !work && (shown == null || shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
+            quit.IsEnabled = !work && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
         }
 
         internal void Note(string text)

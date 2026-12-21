@@ -262,17 +262,17 @@ namespace BasaltTray
                 if (!s.Loaded && !s.Active)
                 {
                     if (owner.Pending || owner.CheckAt > 0)
-                        return new View(Mode.Draining, ActionKind.None, s, "已停止接单，正在核对显存…");
+                        return new View(Mode.Draining, ActionKind.None, s, "模型已卸载，正在确认释放量");
                     long freed = (owner.Before - owner.After) ?? 0;
                     string pausedHint = freed >= 1024 ? "已释放约 " + (freed / 1024.0).ToString("0.0") + " GiB · 等待手动恢复" :
                         "模型已卸载，后台请求不会唤醒";
-                    if (owner.After > 512) pausedHint = "已停止接单，进程仍占用部分显存";
+                    if (owner.After > 512) pausedHint = "模型已卸载，Basalt 仍占用部分显存";
                     return new View(Mode.Paused, ActionKind.Resume, s, pausedHint);
                 }
                 bool timeout = owner.Attempts >= 5;
                 return new View(Mode.Draining, timeout && !s.Active ? ActionKind.Finish : ActionKind.None,
-                    s, s.Active ? "已暂停接单，等待当前任务结束" :
-                    (timeout ? "仍有模型占用，请重试释放" : "正在释放 Basalt 显存…"));
+                    s, s.Active ? "已停止接收新请求，任务完成后将释放显存" :
+                    (timeout ? "仍有模型占用，请重试释放" : "已停止接收新请求，正在卸载模型"));
             }
             if (s.Starting) return new View(Mode.Starting, ActionKind.None, s, "正在检查本地模型…");
             if (s.Active)
@@ -468,7 +468,7 @@ namespace BasaltTray
                         Before = before, CheckAt = result == "busy" ? 0 : seconds() + (latest.Loaded ? 2 : 0)
                     };
                     store.Owner = receipt;
-                    // 只有停止接单后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
+                    // 只有停止接收新请求后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
                     // 不因托盘重开或显存刷新而覆盖已确认的活动基线。
                     var ack = api.Read();
                     // 非首模型被本次全局暂停卸载后，路由器会改用 front 的活动计数。仅在明确

@@ -340,7 +340,7 @@ namespace BasaltTray
             catch (ArgumentException) { return null; }
         }
 
-        /// <summary>先停止接单并请求卸载，返回卸载结果。忙碌时让已有请求自行结束。</summary>
+        /// <summary>暂停接收新请求并尝试卸载模型，返回卸载结果。忙碌时让已有请求自行结束。</summary>
         public string Pause(Snapshot expected)
         {
             string stamp;
