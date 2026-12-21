@@ -577,11 +577,12 @@ namespace BasaltTray
         {
             var d = shown.Data;
             if (shownAction != ActionKind.None || (d.Online && d.Instance != intent.Data.Instance)) return;
-            if (d.Loaded && d.Model == intent.Target && d.Selected == intent.Target) return;
+            bool preferenceOnly = intent.Data.Loaded && intent.Data.Model == intent.Target;
+            if (d.Selected == intent.Target && (preferenceOnly || (d.Loaded && d.Model == intent.Target))) return;
             // 状态点仍显示实际工作状态。选择被抢先到达的请求打断时，立即说明结果，不等推理结束。
             if (shown.Mode == Mode.Busy || shown.Mode == Mode.Handoff)
             {
-                string result = intent.Data.Loaded && intent.Data.Model == intent.Target ? "未设为首选" : "切换未完成";
+                string result = preferenceOnly ? "未设为首选" : "切换未完成";
                 string retry = shown.Mode == Mode.Handoff ? "交接完成" : d.Loading ? "加载完成" : "推理结束";
                 SetDetail(result + "，请在" + retry + "后重试",true);
                 return;
@@ -589,7 +590,8 @@ namespace BasaltTray
             if (shown.Mode != Mode.Ready && shown.Mode != Mode.Cold && shown.Mode != Mode.Fault) return;
             // 重新读到首选且与点击前一致时，才向用户承诺首选已保留。
             bool retained = !String.IsNullOrEmpty(d.Selected) && d.Selected == intent.Data.Selected && d.Selected != intent.Target;
-            SetDetail(retained ? "切换未成功，已保留原首选" : "切换未确认，请检查模型状态",true);
+            string operation = preferenceOnly ? "设置" : "切换";
+            SetDetail(operation + (retained ? "未成功，已保留原首选" : "未确认，请检查模型状态"),true);
         }
 
         internal void Display(View v, ActionKind action = ActionKind.None, string target = null)

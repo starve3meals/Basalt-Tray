@@ -216,6 +216,14 @@ namespace BasaltTray
                     r.Unloads==0 && File.ReadAllText(file)==saved,"长推理仍在进行，临时提示结束后没有后台重试或首选变更");
                 r.Data.Busy=false; r.Data.InFlight=0;
             }
+            var pause = r.Look();
+            string beforeLoad = File.ReadAllText(file);
+            r.Data.Loading=true;
+            r.OnLock = () => { r.Data.Loading=false; r.SetResident(other); };
+            f.Display(r.Run(pause));
+            Check(hint.Text=="OpenCode 首选 Qwen4 35B A3B" && r.Pauses==0 && File.ReadAllText(file)==beforeLoad,
+                "首读正在加载，锁内换模完成时首帧也保留首选");
+            r.SetResident(preferred);
             var choose = r.Look().Choose(other);
             r.OnLock = () => r.Data.Loading=true;
             f.Display(r.Run(choose));
@@ -236,6 +244,9 @@ namespace BasaltTray
             Check(hint.Text=="未设为首选，请在推理结束后重试" && r.Look().Data.Selected==preferred,
                 "只改首选被打断时明确反馈");
             r.Data.Busy=false;
+            f.Display(r.Look());
+            f.ShowSelectionFailure(prefer);
+            Check(hint.Text=="设置未成功，已保留原首选","短推理结束后，提示仍对应设置首选操作");
             r.OnLock = () => r.Data.Instance="server-B";
             var replaced = r.Run(r.Look());
             f.Display(replaced);
@@ -245,6 +256,38 @@ namespace BasaltTray
             r.Store.SyncModels(r.Data,"");
             f.Display(r.Look());
             Check(hint.Text=="OpenCode 尚未设置首选","只有读到明确的空首选时才显示尚未设置");
+            r.OnLock = null;
+            r.SetResident(preferred);
+            r.Store.SyncModels(r.Data,preferred);
+            foreach (bool loading in new[] {false,true})
+            {
+                var click = r.Look().Choose(other);
+                int loads = r.Loads;
+                r.AfterLoad = () => {
+                    r.SetResident(preferred);
+                    r.Data.Loading=loading;
+                    r.Data.Busy=!loading;
+                    r.Data.InFlight=loading ? 0 : 1;
+                };
+                var after = r.Run(click);
+                f.Display(after);
+                f.ShowSelectionFailure(click);
+                Check(after.Mode==Mode.Busy && status.Text==(loading ? "加载中" : "推理中") &&
+                    after.Data.Selected==preferred && after.Data.Model==preferred && hint.Text.Contains("切换未完成") &&
+                    f.Part<Button>("Primary").IsEnabled && f.Part<TextBlock>("Used").Text!="—",
+                    "加载后被外部请求抢先，保留真实状态、显存和暂停入口");
+                r.Data.Loading=false; r.Data.Busy=false; r.Data.InFlight=0;
+                Check(r.Look().Data.Selected==preferred && r.Loads==loads+1 && r.Unloads==0,
+                    "最终复核被打断后不写首选且只加载一次");
+            }
+            var attempt = r.Look().Choose(other);
+            r.AfterLoad = () => r.Data.Instance="server-C";
+            var different = r.Run(attempt);
+            f.Display(different);
+            f.ShowSelectionFailure(attempt);
+            Check(different.Data.Instance=="server-C" && different.Data.Selected==null &&
+                hint.Text==different.Detail && r.Look().Data.Selected==preferred,
+                "最终复核发现实例更换时不带入上一个实例的首选或失败提示");
             File.Delete(file);
             File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
         }

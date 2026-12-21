@@ -67,7 +67,7 @@ namespace BasaltTray
         // 持久化的选择与当前显存驻留分离。文件仅含公开的模型能力，使用同目录原子替换供 OpenCode 读取。
         internal void SyncModels(Snapshot data, string choice=null)
         {
-            if (data.Models.Length==0 || data.Starting || data.Loading) return;
+            if (data.Models.Length==0 || data.Starting) return;
             var path = Path.Combine(directory,"models.json");
             var json = new JavaScriptSerializer();
             string previous = File.Exists(path) ? File.ReadAllText(path) : null;
@@ -80,6 +80,8 @@ namespace BasaltTray
                     throw new InvalidDataException("本地选模记录无效");
                 selected = (string)old["selected"];
             }
+            // 加载中只读已有首选，供同一轮加载结束后的状态复核使用，不发布过渡中的目录。
+            if (data.Loading) { data.Selected=selected; return; }
             if (choice!=null) selected=choice;
             else if (selected.Length==0 && data.Models.Length==1 && data.Models[0].Available)
                 selected=data.Models[0].Id;

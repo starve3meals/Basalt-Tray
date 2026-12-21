@@ -426,7 +426,12 @@ namespace BasaltTray
                 if (after.Instance!=fresh.Instance || after.Paused || after.Held || after.Loading ||
                     after.Starting || !after.Loaded || after.Model!=target || after.Find(target)==null ||
                     after.Find(target).State!="loaded")
+                {
+                    // 最终核验前可能又有请求换入其他模型。保留真实状态和控制入口，不能据此提交首选。
+                    if (after.Instance!=fresh.Instance || after.Active || after.Paused)
+                        return State(after,seconds(),null);
                     return View.Error("未确认目标模型就绪，已保留原来的选择");
+                }
                 store.SyncModels(after,target);
                 long now = seconds();
                 Observe(after,now);
