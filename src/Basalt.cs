@@ -263,7 +263,8 @@ namespace BasaltTray
             var running = Block(info, "concurrency");
             var gpu = Block(Block(info, "machine"), "gpu");
             if ((string)Value(info, "service") != "basalt" || Number(info,"started") <= 0 ||
-                !(Value(info, "loaded") is bool) || !(Value(info, "loading") is bool) ||
+                !(Value(info, "loaded") is bool) ||
+                (info.ContainsKey("loading") ? !(info["loading"] is bool) : !info.ContainsKey("models")) ||
                 Value(activity, "in_flight") == null || String.IsNullOrWhiteSpace(stamp))
                 throw new InvalidDataException("无法识别服务状态");
             var startup = Block(info, "startup");

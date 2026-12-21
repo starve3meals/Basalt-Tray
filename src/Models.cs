@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Web.Script.Serialization;
 
 namespace BasaltTray
@@ -43,7 +45,10 @@ namespace BasaltTray
             if (Multiple)
             {
                 if (multiResident) throw new InvalidDataException("仅支持单模型驻留");
-                Instance = stamp + "-" + new JavaScriptSerializer().Serialize(rows.Select(m=>new {m.Id,m.Created}).ToArray());
+                // 暂停记录不能随模型数量增长。保留进程标识，用定长摘要核对完整有序目录。
+                var ids = new JavaScriptSerializer().Serialize(rows.Select(m=>new {m.Id,m.Created}).ToArray());
+                using (var sha = SHA256.Create())
+                    Instance = stamp + "-" + Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(ids)));
             }
             Starting |= rows.Any(m=>m.State=="starting");
             Loading |= rows.Any(m=>m.State=="loading");

@@ -81,6 +81,8 @@ namespace BasaltTray
     {
         internal static readonly int[] Choices = {5, 15, 30, 60, 0};
         private readonly string directory;
+        // 含最多 512 字符的单个模型别名，给 JSON 转义和时间、显存等字段留足空间。
+        private const int MaxOwnerBytes = 8192;
         private string OwnerPath { get { return Path.Combine(directory, "pause.json"); } }
         private string IdlePath { get { return Path.Combine(directory, "idle-minutes.txt"); } }
 
@@ -106,7 +108,7 @@ namespace BasaltTray
             get
             {
                 if (!File.Exists(OwnerPath)) return null;
-                if (new FileInfo(OwnerPath).Length > 2048) throw new InvalidDataException("暂停标记异常");
+                if (new FileInfo(OwnerPath).Length > MaxOwnerBytes) throw new InvalidDataException("暂停标记异常");
                 var result = new JavaScriptSerializer().Deserialize<Claim>(File.ReadAllText(OwnerPath));
                 if (result == null || String.IsNullOrWhiteSpace(result.Instance) || result.Since <= 0)
                     throw new InvalidDataException("暂停标记不完整");
@@ -118,7 +120,13 @@ namespace BasaltTray
                 {
                     if (File.Exists(OwnerPath)) File.Delete(OwnerPath);
                 }
-                else Save(OwnerPath, new JavaScriptSerializer().Serialize(value));
+                else
+                {
+                    string record = new JavaScriptSerializer().Serialize(value);
+                    if (System.Text.Encoding.UTF8.GetByteCount(record) > MaxOwnerBytes)
+                        throw new InvalidDataException("暂停标记过长");
+                    Save(OwnerPath, record);
+                }
             }
         }
 

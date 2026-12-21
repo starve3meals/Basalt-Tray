@@ -7,7 +7,7 @@ namespace BasaltTray
 {
     internal static partial class Tests
     {
-        private static Snapshot Multi(string active)
+        private static Snapshot Multi(string active, Action<Dictionary<string,object>> change=null)
         {
             var items = new[] {
                 new { id="one", created=1000, status=new { value=active=="one" ? "loaded" : "unloaded" },
@@ -18,7 +18,9 @@ namespace BasaltTray
             var info=new { service="basalt", model=active??"one", started=active=="two" ? 1002 : 1000,
                 loaded=active!=null, loading=false, models=items, activity=new {in_flight=0} };
             var json=new JavaScriptSerializer();
-            return Basalt.Parse(json.Deserialize<Dictionary<string,object>>(json.Serialize(info)),"123-456");
+            var raw = json.Deserialize<Dictionary<string,object>>(json.Serialize(info));
+            if (change!=null) change(raw);
+            return Basalt.Parse(raw,"123-456");
         }
 
         private static Rig Models(string loaded)
@@ -32,6 +34,14 @@ namespace BasaltTray
 
         private static void ModelScenarios()
         {
+            Check(!Multi("one",d=>d.Remove("loading")).Active,"有完整模型状态时允许省略顶层 loading");
+            Check(Multi(null,d=>{
+                d.Remove("loading");
+                var rows=(System.Collections.IList)d["models"];
+                var row=(Dictionary<string,object>)rows[0];
+                ((Dictionary<string,object>)row["status"])["value"]="loading";
+            }).Active,"顶层缺省仍识别模型加载中");
+            Reject<InvalidDataException>(()=>Multi("one",d=>d["loading"]="false"),"loading 存在时须为布尔值");
             var first=Multi("one"); var second=Multi("two");
             Check(first.Instance==second.Instance && first.Instance==Multi(null).Instance &&
                 first.Find("one").Image && !first.Find("two").Image && second.Find("two").Context==8192,
@@ -39,6 +49,21 @@ namespace BasaltTray
             Reject<InvalidDataException>(()=>first.SetModels("p",new[]{first.Models[0],first.Models[0]},false),"同名模型拒绝");
             Reject<InvalidDataException>(()=>Multi(null).SetModels("p",second.Models,false),"混合状态不控制");
             Reject<InvalidDataException>(()=>Multi("two").SetModels("p",second.Models,true),"非单卡策略不接管");
+            var many = Models(null);
+            var catalog = new ModelOption[30];
+            for(int i=0;i<catalog.Length;i++)
+                catalog[i]=new ModelOption(new String('<',509)+i.ToString("D3"),i==29 ? "loaded":"unloaded",1000+i,8192,false);
+            many.Data.Model=catalog[29].Id; many.Data.Started=catalog[29].Created; many.Data.Loaded=true;
+            many.Data.SetModels("123-456",catalog,false);
+            string signature=many.Data.Instance;
+            Check(signature.Length<100 && many.Run(many.Look()).Mode==Mode.Draining &&
+                many.Store.Owner.Model==catalog[0].Id,"大量长别名及最坏转义下暂停凭据可读取");
+            many.Time+=3; many.Restart();
+            Check(many.Run(many.Look()).Mode==Mode.Cold && many.Resumes==1,"长目录重启可恢复");
+            catalog[17]=new ModelOption(catalog[17].Id,"unloaded",5000,8192,false);
+            many.Data.Model=catalog[29].Id; many.Data.Loaded=true;
+            many.Data.SetModels("123-456",catalog,false);
+            Check(many.Data.Instance!=signature,"未驻留的服务创建时间变化也能识别");
             var r=Models("one");
             var choice=r.Look().Choose("two");
             Check(r.Run(choice).Mode==Mode.Ready && r.Loads==1 && r.Unloads==0 && r.Data.Model=="two",
