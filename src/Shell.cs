@@ -1,10 +1,12 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using Media = System.Windows.Media;
 using Forms = System.Windows.Forms;
 
 namespace BasaltTray
@@ -22,37 +24,76 @@ namespace BasaltTray
             return (Icon)SystemIcons.Application.Clone();
         }
 
+        [DllImport("user32.dll", SetLastError=true)]
+        private static extern IntPtr CreateIconFromResourceEx(byte[] image, int length, bool isIcon,
+            int version, int width, int height, int flags);
+
         [DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr handle);
 
-        internal static Icon Badge(Mode mode)
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string title);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+        // 以任务栏所在屏幕为准。资源管理器重启或系统缺少分屏缩放接口时沿用系统小图标尺寸。
+        internal static int TrayPixels()
         {
-            Color color;
+            const int SmallIconWidth = 49;
+            try
+            {
+                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+                uint dpi = taskbar == IntPtr.Zero ? 0 : GetDpiForWindow(taskbar);
+                int size = dpi == 0 ? 0 : GetSystemMetricsForDpi(SmallIconWidth, dpi);
+                if (size > 0) return size;
+            }
+            catch (EntryPointNotFoundException) { }
+            return Forms.SystemInformation.SmallIconSize.Width;
+        }
+
+        internal static Icon Badge(Mode mode, int pixels)
+        {
+            Media.Color color;
             switch (mode)
             {
-                case Mode.Cold: color = Color.WhiteSmoke; break;
-                case Mode.Ready: color = Color.FromArgb(57,223,147); break;
+                case Mode.Cold: color = Media.Colors.WhiteSmoke; break;
+                case Mode.Ready: color = Media.Color.FromRgb(57,223,147); break;
                 case Mode.Starting:
-                case Mode.Busy: color = Color.FromArgb(59,157,255); break;
-                case Mode.Handoff: color = Color.FromArgb(186,133,255); break;
+                case Mode.Busy: color = Media.Color.FromRgb(59,157,255); break;
+                case Mode.Handoff: color = Media.Color.FromRgb(186,133,255); break;
                 case Mode.Draining:
                 case Mode.External:
-                case Mode.Paused: color = Color.FromArgb(255,172,58); break;
-                default: color = Color.FromArgb(255,98,103); break;
+                case Mode.Paused: color = Media.Color.FromRgb(255,172,58); break;
+                default: color = Media.Color.FromRgb(255,98,103); break;
             }
+            // 让 Windows 解码 PNG 压缩帧。直接 DrawIcon 会在 .NET Framework 下把压缩字节当成像素。
+            var visual = new Media.DrawingVisual();
             using (var source = Base())
-            using (var bmp = new Bitmap(32,32))
+            using (var draw = visual.RenderOpen())
             {
-                using (var g = Graphics.FromImage(bmp))
-                using (var dot = new SolidBrush(color))
-                using (var edge = new SolidBrush(Color.FromArgb(25,35,49)))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.DrawIcon(source, new Rectangle(0,0,30,30));
-                    g.FillEllipse(edge, 17,17,15,15);
-                    g.FillEllipse(dot, 19,19,11,11);
-                }
-                IntPtr h = bmp.GetHicon();
+                var logo = Imaging.CreateBitmapSourceFromHIcon(source.Handle, System.Windows.Int32Rect.Empty,
+                    BitmapSizeOptions.FromWidthAndHeight(pixels,pixels));
+                draw.DrawImage(logo,new System.Windows.Rect(0,0,pixels,pixels));
+                double radius = Math.Round(pixels*0.45)/2;
+                var center = new System.Windows.Point(pixels-radius,pixels-radius);
+                draw.DrawEllipse(new Media.SolidColorBrush(Media.Color.FromRgb(25,35,49)),null,center,radius,radius);
+                radius -= pixels/16.0;
+                draw.DrawEllipse(new Media.SolidColorBrush(color),null,center,radius,radius);
+            }
+            var bitmap = new RenderTargetBitmap(pixels,pixels,96,96,Media.PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            // 保留边缘的透明度，避免经 GDI+ GetHicon 对半透明像素重复预乘。
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = new MemoryStream())
+            {
+                encoder.Save(stream);
+                IntPtr h = CreateIconFromResourceEx(stream.GetBuffer(),(int)stream.Length,true,0x30000,pixels,pixels,0);
+                if (h == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
                 try { using (var result = Icon.FromHandle(h)) return (Icon)result.Clone(); }
                 finally { DestroyIcon(h); }
             }
@@ -196,10 +237,11 @@ namespace BasaltTray
 
         internal void Update(View v)
         {
-            if (badge != v.Mode)
+            int size = Brand.TrayPixels();
+            if (badge != v.Mode || image == null || image.Width != size)
             {
                 var previous = image;
-                image = Brand.Badge(v.Mode);
+                image = Brand.Badge(v.Mode,size);
                 icon.Icon = image;
                 badge = v.Mode;
                 if (previous != null) previous.Dispose();

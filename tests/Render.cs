@@ -34,6 +34,33 @@ namespace BasaltTray
             using (var stream=File.Create(Path.Combine(Dir,"previews",name+".png"))) encoder.Save(stream);
         }
 
+        private static byte[] IconPixels(System.Drawing.Icon icon, int pixels)
+        {
+            var src = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,
+                Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(pixels,pixels));
+            var data = new byte[pixels*pixels*4];
+            new FormatConvertedBitmap(src,PixelFormats.Pbgra32,null,0).CopyPixels(data,pixels*4,0);
+            return data;
+        }
+
+        private static void CheckLogo(System.Drawing.Icon icon)
+        {
+            int n = icon.Width;
+            using (var original = Brand.Base())
+            {
+                // 上半部不含状态点，按实际合成颜色逐通道核对图案及透明边缘。
+                var source = IconPixels(original,n);
+                var result = IconPixels(icon,n);
+                int maxError = 0;
+                for (int i=0; i<n*(n/2)*4; i++)
+                    maxError = Math.Max(maxError,Math.Abs(result[i]-source[i]));
+                Check(maxError<=2,"托盘图案颜色与透明度 " + n + "，最大偏差 " + maxError);
+                int center = (n*3/4)*(n+1)*4;
+                Check(result[center]==147 && result[center+1]==223 && result[center+2]==57 &&
+                      result[center+3]==255,"就绪状态点 " + n);
+            }
+        }
+
         private static void Render()
         {
             Directory.CreateDirectory(Path.Combine(Dir,"previews"));
@@ -95,9 +122,15 @@ namespace BasaltTray
                 f.Display(new View(Mode.Offline,ActionKind.Start,null,"服务未运行，可手动启动"));
                 Check(!f.Part<Button>("OpenPanel").IsEnabled && primary.IsEnabled,"离线不打开管理网页");
                 Capture(f,"offline");
+                foreach (int size in new[] {16,20,24,32,40,48})
+                    using (var ready = Brand.Badge(Mode.Ready,size))
+                    {
+                        Check(ready.Width==size && ready.Height==size,"原生托盘尺寸 " + size);
+                        CheckLogo(ready);
+                    }
                 foreach(Mode mode in Enum.GetValues(typeof(Mode)))
                 {
-                    using(var badge=Brand.Badge(mode))
+                    using(var badge=Brand.Badge(mode,Brand.TrayPixels()))
                         Check(badge.Width>0 && Brand.Tooltip(new View(mode,ActionKind.None,s,"测试")).Length<=63,
                               "图标与提示 " + mode);
                 }
