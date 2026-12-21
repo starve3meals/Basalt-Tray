@@ -26,10 +26,10 @@ namespace BasaltTray
         Offline, Starting, Cold, Ready, Busy, Draining, Paused, Handoff, External, Fault
     }
 
-    internal enum ActionKind { None, Start, Pause, Resume, Finish }
+    internal enum ActionKind { None, Start, Pause, Resume, Finish, SelectModel }
 
     // 数据来自同一次 /v1/status。显存按整卡 MiB 显示，不能当作本程序可回收量。
-    internal sealed class Snapshot
+    internal sealed partial class Snapshot
     {
         internal string Instance = "", Model = "";
         internal bool Loaded, Paused, Busy, Loading, Held, Starting;
@@ -45,6 +45,11 @@ namespace BasaltTray
         internal ActionKind Action;
         internal Snapshot Data;
         internal string Detail;
+        internal string Target;
+        internal View Choose(string id)
+        {
+            return new View(Mode,ActionKind.SelectModel,Data,Detail) { Target=id };
+        }
         internal View(Mode mode, ActionKind action, Snapshot data, string detail)
         {
             Mode = mode; Action = action; Data = data ?? new Snapshot(); Detail = detail;
@@ -72,7 +77,7 @@ namespace BasaltTray
         public long? After { get; set; }    // 卸载后进程专用显存，MiB，取不到则为空
     }
 
-    internal sealed class LocalStore
+    internal sealed partial class LocalStore
     {
         internal static readonly int[] Choices = {5, 15, 30, 60, 0};
         private readonly string directory;
@@ -150,6 +155,7 @@ namespace BasaltTray
         string Pause(Snapshot expected);
         void Resume(Snapshot expected);
         void Unload(Snapshot expected);
+        void Load(Snapshot expected, string id);
         void Start();
     }
 
@@ -220,7 +226,7 @@ namespace BasaltTray
         private readonly Func<long> seconds;
         private readonly string run = Guid.NewGuid().ToString("N");
         private long nextStart, nextAttempt;
-        private string observed = "";
+        private string observed = "", observedModel = "";
         private long loadedSince;
         private bool initialized, wasShared;
 
@@ -285,9 +291,10 @@ namespace BasaltTray
         private void Observe(Snapshot s, long now)
         {
             if (!s.Loaded || s.Paused || wasShared) { observed = ""; loadedSince = now; }
-            else if (s.Instance != observed)
+            else if (s.Instance != observed || s.Model != observedModel)
             {
                 observed = s.Instance;
+                observedModel = s.Model;
                 // 首次接管运行中的服务时沿用最近一次推理时间。没有该字段则从本次发现开始计时。
                 loadedSince = !initialized && s.Last > 0 && s.Last <= now ? s.Last : now;
             }
@@ -330,18 +337,61 @@ namespace BasaltTray
             return claim;
         }
 
+        private static bool SameChoice(Snapshot prev, Snapshot now, string target)
+        {
+            return prev.Instance==now.Instance && prev.Model==now.Model && prev.Loaded==now.Loaded &&
+                prev.Last==now.Last && prev.Requests==now.Requests &&
+                prev.CanChoose(target) && now.CanChoose(target);
+        }
+
+        private View SelectModel(View clicked, Snapshot first, View current)
+        {
+            string target = clicked.Target;
+            if (!SameChoice(clicked.Data,first,target)) return current;
+            using (var held = guard.TryAcquire())
+            {
+                if (held==null || guard.Reserved) { wasShared=true; return Shared(first); }
+                var fresh=api.Read();
+                if (guard.Reserved) return Shared(fresh);
+                fresh.Selected=first.Selected;
+                if (!SameChoice(first,fresh,target))
+                    return State(fresh,seconds(),Reconcile(fresh,seconds()));
+                // 只显式加载目标，不先卸载旧模型。最终排队和显存置换由 Basalt 的路由器统一完成。
+                if (!fresh.Loaded || fresh.Model!=target)
+                {
+                    store.VerifyWritable();
+                    api.Load(fresh,target);
+                }
+                var after=api.Read();
+                if (guard.Reserved) return Shared(after);
+                if (after.Instance!=fresh.Instance || after.Paused || after.Held || after.Loading ||
+                    after.Starting || !after.Loaded || after.Model!=target || after.Find(target)==null ||
+                    after.Find(target).State!="loaded")
+                    return View.Error("未确认目标模型就绪，已保留原来的选择");
+                store.SyncModels(after,target);
+                long now = seconds();
+                Observe(after,now);
+                loadedSince=now;
+                return State(after,now,null);
+            }
+        }
+
         // 轮询和按钮共用一条串行队列。在实际操作前重新判定状态，拒绝过期的菜单选择。
         internal View Step(View clicked = null, bool login = false, bool passive = false)
         {
             long now = seconds();
             Snapshot s = api.Read();
+            store.SyncModels(s);
             Observe(s, now);
             wasShared = guard.Reserved;
             if (wasShared) return Shared(s);
             Claim owner = Reconcile(s, now);
             View v = State(s, now, owner);
             if (passive) return v;
-            if (clicked != null && (clicked.Action != v.Action || clicked.Data.Instance != s.Instance))
+            if (clicked!=null && clicked.Action==ActionKind.SelectModel)
+                return SelectModel(clicked,s,v);
+            if (clicked != null && (clicked.Action != v.Action || clicked.Data.Instance != s.Instance ||
+                clicked.Data.Model != s.Model))
                 return v;
             ActionKind action = clicked == null ? ActionKind.None : clicked.Action;
             bool start = (action == ActionKind.Start || login) && v.Mode == Mode.Offline;
@@ -365,7 +415,8 @@ namespace BasaltTray
 
                 Snapshot fresh = api.Read();
                 if (guard.Reserved) return Shared(fresh);
-                if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused || fresh.Held)
+                if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused || fresh.Held ||
+                    fresh.Model != s.Model || fresh.Starting)
                     return State(fresh, now, Reconcile(fresh, now));
                 if (action == ActionKind.Resume)
                 {
@@ -412,10 +463,15 @@ namespace BasaltTray
                     // 只有停止接单后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
                     // 不因托盘重开或显存刷新而覆盖已确认的活动基线。
                     var ack = api.Read();
-                    if (!ack.Paused || ack.Held || ack.Instance != latest.Instance || ack.Model != latest.Model)
+                    // 非首模型被本次全局暂停卸载后，路由器会改用 front 的活动计数。仅在明确
+                    // 卸载回执、持锁且全冷的同一目录上接受这一变化，之后按新基线核验。
+                    bool reset = result=="unloaded" && latest.Multiple && ack.Multiple && !ack.Loaded &&
+                        !ack.Active && ack.Model!=latest.Model && ack.Find(latest.Model)!=null;
+                    if (!ack.Paused || ack.Held || ack.Instance != latest.Instance || (ack.Model != latest.Model && !reset))
                         return State(ack,now,Reconcile(ack,now));
-                    if (receipt.Requests != ack.Requests || receipt.Last != ack.Last || receipt.Admitted != ack.InFlight)
+                    if (reset || receipt.Requests != ack.Requests || receipt.Last != ack.Last || receipt.Admitted != ack.InFlight)
                     {
+                        receipt.Model = ack.Model;
                         receipt.Requests = ack.Requests; receipt.Last = ack.Last; receipt.Admitted = ack.InFlight;
                         store.Owner = receipt;
                     }
@@ -431,6 +487,7 @@ namespace BasaltTray
                 }
                 else return v;
                 var resultState = api.Read();
+                store.SyncModels(resultState);
                 Observe(resultState, seconds());
                 if (guard.Reserved) return Shared(resultState);
                 return State(resultState, seconds(), Reconcile(resultState, seconds()));

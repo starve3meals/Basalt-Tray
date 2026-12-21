@@ -91,8 +91,25 @@
             </Canvas.OpacityMask>
           </Canvas>
           <StackPanel Margin="16,13,16,16">
-            <TextBlock x:Name="Model" FontFamily="Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI"
-                       FontWeight="SemiBold" FontSize="20" Foreground="White" TextTrimming="CharacterEllipsis"/>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="Model" FontFamily="Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI"
+                         VerticalAlignment="Center" FontWeight="SemiBold" FontSize="20" Foreground="White"
+                         TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="ModelMenu" Grid.ColumnSpan="2" Padding="0" MinHeight="27" Visibility="Collapsed">
+                <Border Background="#294DCDB6" CornerRadius="8" Padding="9,4" HorizontalAlignment="Right">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="ModelMenuLabel" Foreground="#D7FFF6" FontWeight="SemiBold" FontSize="12"/>
+                    <Path x:Name="ModelArrow" Style="{StaticResource Glyph}" Stroke="#BCF2E6" Width="10" Height="8"
+                          Margin="7,1,0,0" Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+                  </StackPanel>
+                </Border>
+              </Button>
+              <Border Grid.Column="1" Width="76" Visibility="{Binding Visibility,ElementName=ModelMenu}"/>
+            </Grid>
             <TextBlock x:Name="Hint" FontSize="12" Foreground="#D0E2EA" Margin="0,4,0,0"
                        TextWrapping="Wrap" LineHeight="18" MinHeight="18"/>
             <Grid Margin="0,14,0,8">
@@ -119,6 +136,42 @@
             </Grid>
           </StackPanel>
         </Grid>
+      </Border>
+      <Border x:Name="ModelOptions" Margin="0,7,0,0" Padding="6,5,6,6" CornerRadius="11"
+              Background="{DynamicResource Inset}" Visibility="Collapsed">
+        <ScrollViewer x:Name="ModelScroll" MaxHeight="110" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Focusable="False">
+          <ScrollViewer.Resources>
+            <Style TargetType="ScrollBar">
+              <Setter Property="Width" Value="9"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ScrollBar">
+                    <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+                      <Track.DecreaseRepeatButton>
+                        <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                      </Track.DecreaseRepeatButton>
+                      <Track.Thumb>
+                        <Thumb>
+                          <Thumb.Template>
+                            <ControlTemplate TargetType="Thumb">
+                              <Border Width="4" Margin="0,3" CornerRadius="2" Background="{DynamicResource Muted}"
+                                      Opacity="0.55"/>
+                            </ControlTemplate>
+                          </Thumb.Template>
+                        </Thumb>
+                      </Track.Thumb>
+                      <Track.IncreaseRepeatButton>
+                        <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                      </Track.IncreaseRepeatButton>
+                    </Track>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </ScrollViewer.Resources>
+          <StackPanel x:Name="ModelChoices"/>
+        </ScrollViewer>
       </Border>
       <Button x:Name="Primary" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
               FontWeight="SemiBold" MinHeight="44" Margin="0,11,0,7" AutomationProperties.AutomationId="ToggleSharing">
@@ -165,7 +218,7 @@
       </Button>
       <Border Background="{DynamicResource Edge}" Height="1" Margin="6,5,6,6"/>
       <Grid Margin="9,0,0,0">
-        <TextBlock Text="Basalt Tray   1.0.0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FontSize="11"/>
+        <TextBlock Text="Basalt Tray   1.1.0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FontSize="11"/>
         <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="32" Foreground="{DynamicResource Muted}">
           <StackPanel Orientation="Horizontal">
             <Path Style="{StaticResource Glyph}" Width="13" Height="13"

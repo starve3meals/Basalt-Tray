@@ -11,7 +11,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Basalt 本地模型")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 [assembly: AssemblyDescription("本机模型状态、延时卸载与显存交接")]
 
 namespace BasaltTray
@@ -119,7 +119,8 @@ namespace BasaltTray
                 menu.Execute += action => {
                     if (acting || action.Action == ActionKind.None) return;
                     acting = true;
-                    menu.Lock(true);
+                    selecting = action.Target;
+                    menu.Lock(true,selecting);
                     if (working) queued = action; else Begin(action,false);
                 };
                 menu.SetTimer += minutes => {
@@ -164,7 +165,7 @@ namespace BasaltTray
         {
             menu.Display(current);
             if (clock.ElapsedMilliseconds < until) menu.Note(warning);
-            if (acting) menu.Lock(true);
+            if (acting) menu.Lock(true,selecting);
         }
 
         private void Warn(string text, Exception ex)
@@ -176,6 +177,7 @@ namespace BasaltTray
         }
 
         private bool panelQueued;
+        private string selecting;
         private void OpenPanel()
         {
             if (!current.Data.Online) return;
@@ -212,6 +214,14 @@ namespace BasaltTray
                     var next = queued; queued = null; panelQueued = false;
                     Begin(next,false); return;
                 }
+                if (selecting!=null && (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
+                    current.Data.Model!=selecting || !current.Data.Loaded))
+                {
+                    warning="切换未确认，请检查模型和显卡状态后重试。";
+                    until=clock.ElapsedMilliseconds+8500;
+                }
+                else if (selecting!=null) until=0;
+                selecting=null;
                 acting = false;
                 bool visible = menu != null && menu.Window.IsVisible;
                 if (visible) Paint();

@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Management;
 using System.Net;
 using System.Net.Sockets;
@@ -240,6 +241,22 @@ namespace BasaltTray
             return Convert.ToInt64(Value(d,key), Inv);
         }
 
+        private static ModelOption ParseModel(object raw)
+        {
+            var row = raw as Dictionary<string,object>;
+            var id = Value(row,"id") as string;
+            var state = Value(Block(row,"status"),"value") as string;
+            long created = Number(row,"created");
+            if (String.IsNullOrWhiteSpace(id) || id!=id.Trim() || id.Length>512 || id.Any(Char.IsControl) ||
+                id=="tray-follow" || created<=0 ||
+                (state!="loaded" && state!="unloaded" && state!="failed" && state!="starting" && state!="loading"))
+                throw new InvalidDataException("无效的模型记录");
+            var modes = Value(Block(row,"architecture"),"input_modalities") as System.Collections.IList;
+            long context = Number(row,"context_length");
+            if (context<=0) context = Number(Block(row,"meta"),"n_ctx");
+            return new ModelOption(id,state,created,Math.Max(0,context),modes!=null && modes.Contains("image"));
+        }
+
         internal static Snapshot Parse(Dictionary<string,object> info, string stamp)
         {
             var activity = Block(info, "activity");
@@ -250,13 +267,14 @@ namespace BasaltTray
                 Value(activity, "in_flight") == null || String.IsNullOrWhiteSpace(stamp))
                 throw new InvalidDataException("无法识别服务状态");
             var startup = Block(info, "startup");
-            return new Snapshot {
+            var result = new Snapshot {
                 Instance = stamp + "-" + Number(info,"started"),
                 Model = Convert.ToString(Value(info,"model"), Inv),
                 Started = Number(info,"started"), InFlight = Number(activity,"in_flight"),
                 Loaded = Flag(info,"loaded"), Paused = Flag(info,"paused"),
                 Busy = Number(activity,"in_flight") != 0 || Number(activity,"queued") != 0 ||
                     Number(running,"running") != 0 ||
+                    Number(Block(info,"queue_limits"),"waiting") != 0 ||
                     Number(running,"queued") != 0 || Number(info,"queued") != 0 || Number(info,"queue_depth") != 0,
                 Starting = startup != null && (string)Value(startup,"state") != "ready",
                 Loading = Flag(info,"loading") || Flag(info,"swap"),
@@ -265,6 +283,14 @@ namespace BasaltTray
                 Used = Convert.ToDouble(Value(gpu,"used_mib"), Inv), Total = Convert.ToDouble(Value(gpu,"total_mib"), Inv),
                 Temperature = Convert.ToDouble(Value(gpu,"temp_c"), Inv)
             };
+            if (info.ContainsKey("models"))
+            {
+                var rows = Value(info,"models") as System.Collections.IList;
+                if (rows==null) throw new InvalidDataException("模型列表无效");
+                result.SetModels(stamp,rows.Cast<object>().Select(ParseModel).ToArray(),info.ContainsKey("loaded_models"));
+                result.Held |= rows.Cast<object>().Any(row=>Flag(row as Dictionary<string,object>,"asleep"));
+            }
+            return result;
         }
 
         /// <summary>查询本机 Basalt 状态。断开连接返回离线状态，身份不明或协议异常时拒绝操作。</summary>
@@ -328,6 +354,17 @@ namespace BasaltTray
             string stamp;
             var r = Call("/wake", "{}", expected.Instance, out stamp);
             if ((string)Value(r,"status") != "awake") throw new InvalidDataException("恢复尚未完成");
+        }
+
+        /// <summary>让引擎将已确认的模型加载到显存。目标必须在最新目录内，协议异常时不重复提交。</summary>
+        public void Load(Snapshot expected, string id)
+        {
+            if (!expected.CanChoose(id)) throw new InvalidOperationException("当前无法加载该模型");
+            string stamp;
+            var json = new JavaScriptSerializer().Serialize(new { model = id });
+            var reply = Call("/v1/load", json, expected.Instance, out stamp);
+            if ((string)Value(reply,"status")!="loaded" || (string)Value(reply,"model")!=id || !Flag(reply,"loaded"))
+                throw new InvalidDataException("没有收到目标模型加载回执");
         }
 
         /// <summary>通过引擎卸载接口释放当前模型，保持后续请求可按需加载。</summary>

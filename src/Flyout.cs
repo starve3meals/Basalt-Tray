@@ -23,10 +23,18 @@ namespace BasaltTray
     internal sealed class Flyout
     {
         internal readonly Window Window;
-        private readonly Button primary, open, interval, startup, quit;
+        private readonly Button primary, open, interval, startup, quit, modelMenu;
+        private readonly StackPanel choices;
+        private readonly Border modelOptions;
         private readonly Border options, notice;
         private readonly UniformGrid times;
         private View shown;
+        private string modelHint = "";
+        private void ShowHint()
+        {
+            Part<TextBlock>("Hint").Text = modelOptions.Visibility==Visibility.Visible ?
+                "选中后立即加载，OpenCode 将跟随此选择" : modelHint;
+        }
         private Forms.Screen monitor;
         private System.Drawing.Point anchor;
         private int minutes;
@@ -47,6 +55,15 @@ namespace BasaltTray
             interval = Part<Button>("IdleMenu"); startup = Part<Button>("Autorun"); quit = Part<Button>("Quit");
             options = Part<Border>("Options"); notice = Part<Border>("NoticeBox");
             times = Part<UniformGrid>("Times");
+            modelMenu=Part<Button>("ModelMenu");
+            modelOptions=Part<Border>("ModelOptions");
+            choices=Part<StackPanel>("ModelChoices");
+            modelMenu.Click += delegate {
+                if (shown==null) return;
+                var data=shown.Data;
+                if (data.Models.Length==1 && data.CanChoose(data.Model)) Execute(shown.Choose(data.Model));
+                else ExpandModels(modelOptions.Visibility!=Visibility.Visible);
+            };
             using (var icon = Brand.Base())
             {
                 Part<Image>("Brand").Source = Imaging.CreateBitmapSourceFromHIcon(icon.Handle,
@@ -95,7 +112,8 @@ namespace BasaltTray
         {
             if (args.Key == Key.Escape)
             {
-                if (expanded) { Expand(false); interval.Focus(); } else Hide();
+                if (modelOptions.Visibility==Visibility.Visible) { ExpandModels(false); modelMenu.Focus(); }
+                else if (expanded) { Expand(false); interval.Focus(); } else Hide();
                 args.Handled = true;
             }
             if (args.Key == Key.Down || args.Key == Key.Up)
@@ -141,6 +159,7 @@ namespace BasaltTray
 
         private void Expand(bool show)
         {
+            if (show) ExpandModels(false);
             options.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             Part<ShapePath>("Chevron").RenderTransform = new RotateTransform(show ? 180 : 0);
             expanded = show;
@@ -193,6 +212,76 @@ namespace BasaltTray
             return s;
         }
 
+        private void ExpandModels(bool show)
+        {
+            if (show) Expand(false);
+            modelOptions.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+            ShowHint();
+            Part<ShapePath>("ModelArrow").RenderTransform = new RotateTransform(show ? 180 : 0);
+            if (show)
+            {
+                Part<ScrollViewer>("ModelScroll").ScrollToTop();
+                foreach (Button row in choices.Children)
+                    if (row.IsEnabled) { row.Focus(); break; }
+            }
+        }
+
+        private Button NewChoice(string id)
+        {
+            var grid = new DockPanel();
+            var note = new TextBlock { FontSize=12, Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center };
+            DockPanel.SetDock(note,Dock.Right);
+            grid.Children.Add(note);
+            grid.Children.Add(new TextBlock { Text=PrettyName(id), TextTrimming=TextTrimming.CharacterEllipsis,
+                VerticalAlignment=VerticalAlignment.Center });
+            var row = new Button { Content=grid, MinHeight=36, FontSize=13, Tag=id, ToolTip=id, Opacity=1 };
+            row.Click += delegate {
+                if (shown==null || !shown.Data.CanChoose(id)) return;
+                var intent=shown.Choose(id);
+                ExpandModels(false);
+                Execute(intent);
+            };
+            return row;
+        }
+
+        private void DisplayModels(View v)
+        {
+            Snapshot d=v.Data;
+            bool visible=d.Multiple || (d.Models.Length==1 && (v.Mode==Mode.Cold || d.Selected!=d.Model));
+            modelMenu.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
+            if (!visible) { ExpandModels(false); return; }
+            bool allowed=(v.Mode==Mode.Cold || v.Mode==Mode.Ready) && !d.Active && !d.Paused;
+            Part<TextBlock>("ModelMenuLabel").Text=d.Multiple ? "切换" : d.Loaded ? "首选" : "加载";
+            AutomationProperties.SetName(modelMenu,"选择本地模型，共 " + d.Models.Length + " 个");
+            if (!allowed) ExpandModels(false);
+            modelMenu.IsEnabled=allowed && (d.Multiple || d.CanChoose(d.Model));
+            bool rebuild=choices.Children.Count!=d.Models.Length;
+            for(int i=0; !rebuild && i<d.Models.Length; i++)
+                rebuild=(string)((Button)choices.Children[i]).Tag!=d.Models[i].Id;
+            if (rebuild)
+            {
+                choices.Children.Clear();
+                foreach (var m in d.Models) choices.Children.Add(NewChoice(m.Id));
+            }
+            for(int i=0; i<d.Models.Length; i++)
+            {
+                var m=d.Models[i];
+                var row=(Button)choices.Children[i];
+                bool selected=m.Id==d.Selected;
+                row.IsEnabled=allowed && d.CanChoose(m.Id);
+                row.Opacity=m.State=="failed" ? 0.78 : 1;
+                string status=m.State=="failed" ? "不可用" : m.State=="starting" ? "检查中" :
+                    m.State=="loading" ? "加载中" : m.State=="loaded" ? "已加载" : "未加载";
+                string label=selected ? "首选 · " + status : status;
+                var note=(TextBlock)((DockPanel)row.Content).Children[0];
+                note.Text=label;
+                note.SetResourceReference(TextBlock.ForegroundProperty,selected ? "Accent" : "Muted");
+                row.FontWeight=selected ? FontWeights.SemiBold : FontWeights.Normal;
+                row.SetResourceReference(Button.BackgroundProperty,selected ? "SurfaceColor" : "Inset");
+                AutomationProperties.SetName(row,m.Id + "，" + label);
+            }
+        }
+
         internal static string Caption(View v)
         {
             switch (v.Action)
@@ -231,8 +320,16 @@ namespace BasaltTray
             var badge = Part<TextBlock>("Status");
             badge.Text = Label(v.Mode); badge.Foreground = Brush(fg);
             var model = Part<TextBlock>("Model");
-            model.Text = PrettyName(d.Model); model.ToolTip = d.Model.Length > 0 ? d.Model : null;
-            Part<TextBlock>("Hint").Text = v.Detail;
+            DisplayModels(v);
+            string name=d.Multiple && !d.Loaded && !d.Loading ? d.Selected : d.Model;
+            model.Text = name=="" && d.Multiple ? "选择本地模型" : PrettyName(name);
+            model.ToolTip = name.Length > 0 ? name : null;
+            modelMenu.ToolTip = name.Length > 0 ? name : null;
+            string hint=v.Detail;
+            if (neutral && d.Multiple && (d.Find(d.Selected)==null || !d.Find(d.Selected).Available))
+                hint="请选择可用模型，再使用 OpenCode 跟随功能";
+            modelHint=hint;
+            ShowHint();
             Part<TextBlock>("Used").Text = d.Total > 0 ? (d.Used/1024).ToString("0.0") : "—";
             Part<TextBlock>("Capacity").Text = d.Total > 0 ? "/ " + (d.Total/1024).ToString("0.0") + " GiB" : "";
             Part<Border>("Meter").Width = d.Total > 0 ? Math.Min(296,Math.Max(0,296*d.Used/d.Total)) : 0;
@@ -254,17 +351,20 @@ namespace BasaltTray
             Lock(false);
         }
 
-        internal void Lock(bool work)
+        internal void Lock(bool work, string target=null)
         {
             if (work)
             {
                 ActionKind a = shown == null ? ActionKind.None : shown.Action;
-                Part<TextBlock>("PrimaryText").Text = a == ActionKind.Resume ? "正在恢复，请稍候…" :
+                modelMenu.IsEnabled=false; choices.IsEnabled=false;
+                Part<TextBlock>("PrimaryText").Text = target!=null ? "正在切换模型…" :
+                    a == ActionKind.Resume ? "正在恢复，请稍候…" :
                     a == ActionKind.Start || (shown != null && shown.Mode == Mode.Starting)
                     ? "正在启动…" : "正在停止接单…";
                 Part<ShapePath>("ActionIcon").Visibility = Visibility.Collapsed;
                 primary.IsEnabled = false;
             }
+            if (!work) choices.IsEnabled=true;
             open.IsEnabled = !work && shown != null && shown.Data.Online;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work;
             quit.IsEnabled = !work && (shown == null || shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
@@ -332,6 +432,7 @@ namespace BasaltTray
         {
             if (!Window.IsVisible) return;
             Expand(false);
+            ExpandModels(false);
             Window.Hide();
             if (Closed != null) Closed();
         }

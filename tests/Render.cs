@@ -122,6 +122,38 @@ namespace BasaltTray
                 f.Display(new View(Mode.Offline,ActionKind.Start,null,"服务未运行，可手动启动"));
                 Check(!f.Part<Button>("OpenPanel").IsEnabled && primary.IsEnabled,"离线不打开管理网页");
                 Capture(f,"offline");
+                var pair=Multi("two");
+                pair.Selected="two"; pair.Used=s.Used; pair.Total=s.Total; pair.Temperature=53;
+                pair.Models=new[] { new ModelOption("qwen4-35b-a3b","unloaded",1000,65536,true),
+                    new ModelOption("future-model-with-an-extra-long-friendly-name","loaded",1002,8192,false),
+                    new ModelOption("example-model","failed",1001,4096,false),
+                    new ModelOption("test","unloaded",1001,4096,true) };
+                pair.Model=pair.Selected=pair.Models[1].Id;
+                var many=new View(Mode.Ready,ActionKind.Pause,pair,"若无新请求，约 22 分钟后卸载");
+                f.Display(many);
+                var choose=f.Part<Button>("ModelMenu");
+                var single=Multi(null);
+                single.Models=new[]{single.Models[0]}; single.Selected=single.Model;
+                f.Display(new View(Mode.Cold,ActionKind.Pause,single,"待命"));
+                Click(choose);
+                Check(intent.Target==single.Model,"单模型待命时可直接加载");
+                f.Display(many);
+                var list=f.Part<StackPanel>("ModelChoices");
+                Click(choose);
+                Capture(f,"models-light");
+                Check(list.IsVisible && list.Children.Count==4 && !list.Children[1].IsEnabled &&
+                    !list.Children[2].IsEnabled,"已选及失效项不可点击");
+                f.Theme(true);f.Display(many);Capture(f,"models-dark");
+                Check(list.IsVisible,"轮询不关闭选择器");
+                Click((Button)list.Children[0]);
+                Check(intent.Action==ActionKind.SelectModel && intent.Target==pair.Models[0].Id &&
+                    intent.Data==pair && !list.IsVisible,"按原快照请求精确模型");
+                f.Lock(true,intent.Target);
+                Check(!choose.IsEnabled && !primary.IsEnabled && !f.Part<Button>("Quit").IsEnabled &&
+                    f.Part<TextBlock>("PrimaryText").Text=="正在切换模型…","切换操作互锁与进度提示");
+                f.Display(new View(Mode.Handoff,ActionKind.None,pair,"显卡交接中"));
+                Check(!choose.IsEnabled && !list.IsVisible,"交接禁止选择模型");
+                f.Display(v1);Check(!choose.IsVisible,"单模型就绪维持简洁");
                 foreach (int size in new[] {16,20,24,32,40,48})
                     using (var ready = Brand.Badge(Mode.Ready,size))
                     {

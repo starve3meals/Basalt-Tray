@@ -49,6 +49,9 @@ namespace BasaltTray
                 Check(Basalt.Parse(d,"1").Active,"识别活动或外部控制 " + field);
                 d[field]=false;
             }
+            d["queue_limits"]=new Dictionary<string,object>{{"waiting",1}};
+            Check(Basalt.Parse(d,"1").Busy,"跨模型等待队列");
+            d.Remove("queue_limits");
             d["concurrency"]=new Dictionary<string,object>{{"queued",1}};
             Check(Basalt.Parse(d,"1").Active,"队列");
             d["service"]="other";
@@ -123,6 +126,7 @@ namespace BasaltTray
                 StartupTimeout();
                 Scenarios();
                 Protocol();
+                ModelScenarios();
                 Links();
                 Render();
                 Console.WriteLine("PASS {0} · {1}",count,Path.Combine(Dir,"previews"));

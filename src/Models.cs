@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Web.Script.Serialization;
+
+namespace BasaltTray
+{
+    // 对应 Basalt /v1/status 的 models 行。Created 属于这个模型服务，不是整个进程。
+    internal sealed class ModelOption
+    {
+        internal readonly string Id, State;
+        internal readonly long Created, Context;
+        internal readonly bool Image;
+        internal ModelOption(string id, string state, long created, long context, bool image)
+        {
+            Id=id; State=state; Created=created; Context=context; Image=image;
+        }
+
+        internal bool Available { get { return State=="unloaded" || State=="loaded"; } }
+    }
+
+    internal sealed partial class Snapshot
+    {
+        internal ModelOption[] Models = new ModelOption[0];
+        internal string Selected = "";
+        internal bool Multiple { get { return Models.Length > 1; } }
+        internal ModelOption Find(string id) { return Array.Find(Models, m => m.Id == id); }
+
+        internal bool CanChoose(string id)
+        {
+            if (!Online || Active || Paused) return false;
+            var choice = Find(id);
+            return choice != null && choice.Available && (choice.State != "loaded" || id != Selected);
+        }
+
+        // 使用完整目录标识实例。多模型时，卸载后顶层 model 和 started 会切回第一项。
+        internal void SetModels(string stamp, ModelOption[] rows, bool multiResident)
+        {
+            if (rows.Length == 0 || rows.Select(m=>m.Id).Distinct(StringComparer.Ordinal).Count()!=rows.Length)
+                throw new InvalidDataException("模型列表为空或重名");
+            Models = rows;
+            if (Multiple)
+            {
+                if (multiResident) throw new InvalidDataException("仅支持单模型驻留");
+                Instance = stamp + "-" + new JavaScriptSerializer().Serialize(rows.Select(m=>new {m.Id,m.Created}).ToArray());
+            }
+            Starting |= rows.Any(m=>m.State=="starting");
+            Loading |= rows.Any(m=>m.State=="loading");
+            if (Loading || Starting) return;
+            var top = Find(Model);
+            // 顶层状态与列表分两次采样。换模交界时只等待下一次采样，禁止基于混合快照执行操作。
+            if (top==null || top.Created!=Started || (top.State=="loaded")!=Loaded ||
+                rows.Count(m=>m.State=="loaded")!=(Loaded ? 1 : 0))
+                throw new InvalidDataException("模型状态不一致");
+        }
+    }
+
+    internal sealed partial class LocalStore
+    {
+        // 持久化的选择与当前显存驻留分离。文件仅含公开的模型能力，使用同目录原子替换供 OpenCode 读取。
+        internal void SyncModels(Snapshot data, string choice=null)
+        {
+            if (data.Models.Length==0 || data.Starting || data.Loading) return;
+            var path = Path.Combine(directory,"models.json");
+            var json = new JavaScriptSerializer();
+            string previous = File.Exists(path) ? File.ReadAllText(path) : null;
+            string selected = "";
+            if (previous != null)
+            {
+                var old = json.Deserialize<Dictionary<string,object>>(previous);
+                if (old==null || !old.ContainsKey("version") || !Equals(old["version"],1) ||
+                    !old.ContainsKey("selected") || !(old["selected"] is string))
+                    throw new InvalidDataException("本地选模记录无效");
+                selected = (string)old["selected"];
+            }
+            if (choice!=null) selected=choice;
+            else if (selected.Length==0 && data.Models.Length==1 && data.Models[0].Available)
+                selected=data.Models[0].Id;
+            var models = data.Models.Select(m => new {
+                id=m.Id, context=m.Context, image=m.Image, available=m.Available
+            }).ToArray();
+            var next = json.Serialize(new {version=1,selected,models});
+            if (previous!=next) Save(path,next);
+            data.Selected = selected;
+        }
+    }
+}
