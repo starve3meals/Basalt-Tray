@@ -465,7 +465,7 @@ namespace BasaltTray
             if (v.Risk == ResumeRisk.LowMemory)
                 return (asking ? "当前可用约 " : "可用约 ") + GiB(d.Total - d.Used) +
                     " GiB · 上次释放约 " + GiB(v.ReleasedMiB) + " GiB";
-            if (!d.Multiple) return v.Detail;
+            if (!d.Multiple || d.Selected == null) return v.Detail;
             var preferred = d.Find(d.Selected);
             bool valid = preferred != null && preferred.Available;
             if (v.Mode == Mode.Paused)
@@ -575,12 +575,20 @@ namespace BasaltTray
 
         internal void ShowSelectionFailure(View intent)
         {
-            if (shownAction != ActionKind.None ||
-                (shown.Mode != Mode.Ready && shown.Mode != Mode.Cold && shown.Mode != Mode.Fault)) return;
             var d = shown.Data;
+            if (shownAction != ActionKind.None || (d.Online && d.Instance != intent.Data.Instance)) return;
             if (d.Loaded && d.Model == intent.Target && d.Selected == intent.Target) return;
+            // 状态点仍显示实际工作状态。选择被抢先到达的请求打断时，立即说明结果，不等推理结束。
+            if (shown.Mode == Mode.Busy || shown.Mode == Mode.Handoff)
+            {
+                string result = intent.Data.Loaded && intent.Data.Model == intent.Target ? "未设为首选" : "切换未完成";
+                string retry = shown.Mode == Mode.Handoff ? "交接完成" : d.Loading ? "加载完成" : "推理结束";
+                SetDetail(result + "，请在" + retry + "后重试",true);
+                return;
+            }
+            if (shown.Mode != Mode.Ready && shown.Mode != Mode.Cold && shown.Mode != Mode.Fault) return;
             // 重新读到首选且与点击前一致时，才向用户承诺首选已保留。
-            bool retained = d.Selected.Length > 0 && d.Selected == intent.Data.Selected && d.Selected != intent.Target;
+            bool retained = !String.IsNullOrEmpty(d.Selected) && d.Selected == intent.Data.Selected && d.Selected != intent.Target;
             SetDetail(retained ? "切换未成功，已保留原首选" : "切换未确认，请检查模型状态",true);
         }
 

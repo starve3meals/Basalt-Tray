@@ -388,6 +388,15 @@ namespace BasaltTray
             return claim;
         }
 
+        // 引擎只上报驻留信息。锁内复查沿用本轮同一实例已核实的首选，
+        // 否则在换模导致操作提前返回时，界面会把缺失的本地信息当成没有首选。
+        private Snapshot Recheck(Snapshot first)
+        {
+            var next = api.Read();
+            if (next.Instance == first.Instance) next.Selected = first.Selected;
+            return next;
+        }
+
         private static bool SameChoice(Snapshot prev, Snapshot now, string target)
         {
             return prev.Instance==now.Instance && prev.Model==now.Model && prev.Loaded==now.Loaded &&
@@ -402,9 +411,8 @@ namespace BasaltTray
             using (var held = guard.TryAcquire())
             {
                 if (held==null || guard.Reserved) { wasShared=true; return Shared(first); }
-                var fresh=api.Read();
+                var fresh=Recheck(first);
                 if (guard.Reserved) return Shared(fresh);
-                fresh.Selected=first.Selected;
                 if (!SameChoice(first,fresh,target))
                     return State(fresh,seconds(),Reconcile(fresh,seconds()));
                 // 只显式加载目标，不先卸载旧模型。最终排队和显存置换由 Basalt 的路由器统一完成。
@@ -413,7 +421,7 @@ namespace BasaltTray
                     store.VerifyWritable();
                     api.Load(fresh,target);
                 }
-                var after=api.Read();
+                var after=Recheck(first);
                 if (guard.Reserved) return Shared(after);
                 if (after.Instance!=fresh.Instance || after.Paused || after.Held || after.Loading ||
                     after.Starting || !after.Loaded || after.Model!=target || after.Find(target)==null ||
@@ -464,7 +472,7 @@ namespace BasaltTray
                 }
                 if (!s.Online) return v;
 
-                Snapshot fresh = api.Read();
+                Snapshot fresh = Recheck(s);
                 if (guard.Reserved) return Shared(fresh);
                 if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused || fresh.Held ||
                     fresh.Model != s.Model || fresh.Starting)
@@ -472,7 +480,6 @@ namespace BasaltTray
                 if (action == ActionKind.Resume)
                 {
                     var check = Reconcile(fresh, now);
-                    fresh.Selected = s.Selected;
                     var resume = State(fresh, now, check);
                     // 排队或等待互斥锁期间，暂停归属和其他程序的显存用量都可能变化。
                     // 风险已消失可直接继续。仍有风险时必须确认过当前这一类风险。
@@ -493,7 +500,7 @@ namespace BasaltTray
                     long? before = fresh.Loaded ? api.Dedicated(fresh) : null;
                     if (owner != null && owner.Before > before.GetValueOrDefault()) before = owner.Before;
                     // 显存枚举可能跨过一次请求或外部控制切换，不能沿用枚举前的快照。
-                    Snapshot latest = api.Read();
+                    Snapshot latest = Recheck(s);
                     if (guard.Reserved) return Shared(latest);
                     if (!latest.Online || latest.Instance != fresh.Instance || latest.Model != fresh.Model ||
                         latest.Paused != fresh.Paused || latest.Held || latest.Starting)
@@ -518,7 +525,7 @@ namespace BasaltTray
                     store.Owner = receipt;
                     // 只有停止接收新请求后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
                     // 不因托盘重开或显存刷新而覆盖已确认的活动基线。
-                    var ack = api.Read();
+                    var ack = Recheck(s);
                     // 非首模型被本次全局暂停卸载后，路由器会改用 front 的活动计数。仅在明确
                     // 卸载回执、持锁且全冷的同一目录上接受这一变化，之后按新基线核验。
                     bool reset = result=="unloaded" && latest.Multiple && ack.Multiple && !ack.Loaded &&

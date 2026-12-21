@@ -25,7 +25,8 @@ namespace BasaltTray
     internal sealed partial class Snapshot
     {
         internal ModelOption[] Models = new ModelOption[0];
-        internal string Selected = "";
+        // 首选来自本地目录。null 表示还未核对，空串才表示用户确实没有首选。
+        internal string Selected;
         internal bool Multiple { get { return Models.Length > 1; } }
         internal ModelOption Find(string id) { return Array.Find(Models, m => m.Id == id); }
 

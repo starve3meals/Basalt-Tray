@@ -161,6 +161,94 @@ namespace BasaltTray
             File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
         }
 
+        private static void ConcurrentModelFeedback(Flyout f)
+        {
+            const string preferred = "qwen4-35b-a3b", other = "qwen3-8b";
+            var hint = f.Part<TextBlock>("Hint");
+            var status = f.Part<TextBlock>("Status");
+            var r = new Rig();
+            r.Data.Models = new[] {
+                new ModelOption(preferred,"loaded",1000,65536,true),
+                new ModelOption(other,"unloaded",1001,8192,false)
+            };
+            r.Data.Used=22118;
+            r.Store.SyncModels(r.Data,preferred);
+            var file = Path.Combine(Drive,"models.json");
+            foreach (bool inLock in new[] {false,true})
+            {
+                string prefix = inLock ? "dark-" : "light-";
+                f.Theme(inLock);
+                r.SetResident(preferred);
+                var ready = r.Look();
+                string saved = File.ReadAllText(file);
+                if (inLock) r.OnLock = () => r.SetResident(other);
+                else r.DuringCounters = () => r.SetResident(other);
+                var changed = r.Run(ready);
+                r.OnLock = null;
+                f.Display(changed);
+                Check(changed.Data.Model==other && changed.Data.Selected==preferred &&
+                    f.Part<TextBlock>("Model").Text=="Qwen3 8B" && hint.Text=="OpenCode 首选 Qwen4 35B A3B",
+                    "暂停复核中驻留变化，首次绘制就显示原首选");
+                Check(r.Pauses==0 && r.Store.Owner==null && File.ReadAllText(file)==saved,
+                    "取消过期暂停不改首选文件和暂停归属");
+                Capture(f,prefix+"concurrent-preference");
+                string first = hint.Text;
+                f.Display(r.Look());
+                Check(hint.Text==first,"首选提示无需等下次刷新纠正");
+
+                r.SetResident(preferred);
+                var click = r.Look().Choose(other);
+                Action startRequest = () => { r.Data.Busy=true; r.Data.InFlight=1; };
+                if (inLock) r.OnLock=startRequest;
+                else startRequest();
+                var busy = r.Run(click);
+                r.OnLock = null;
+                f.Display(busy);
+                f.ShowSelectionFailure(click);
+                Check(status.Text=="推理中" && hint.Text=="切换未完成，请在推理结束后重试" &&
+                    AutomationProperties.GetName(hint)==hint.Text && !f.Part<Border>("NoticeBox").IsVisible &&
+                    !f.Part<Button>("ModelMenu").IsEnabled && f.Part<Button>("Primary").IsEnabled,
+                    "推理抢先时立即显示换模结果并保留真实状态");
+                Capture(f,prefix+"concurrent-busy");
+                r.Time+=10;
+                f.Display(r.Look());
+                Check(!hint.Text.Contains("切换未完成") && status.Text=="推理中" && r.Loads==0 &&
+                    r.Unloads==0 && File.ReadAllText(file)==saved,"长推理仍在进行，临时提示结束后没有后台重试或首选变更");
+                r.Data.Busy=false; r.Data.InFlight=0;
+            }
+            var choose = r.Look().Choose(other);
+            r.OnLock = () => r.Data.Loading=true;
+            f.Display(r.Run(choose));
+            f.ShowSelectionFailure(choose);
+            Check(status.Text=="加载中" && hint.Text=="切换未完成，请在加载完成后重试","区分抢先加载与推理");
+            r.Data.Loading=false;
+            r.OnLock = () => r.Occupied=true;
+            f.Display(r.Run(choose));
+            f.ShowSelectionFailure(choose);
+            Check(status.Text=="由 ComfyUI 管理" && hint.Text=="切换未完成，请在交接完成后重试" &&
+                !f.Part<Button>("Primary").IsEnabled,"交接提示不掩盖显卡归属");
+            r.Occupied=false;
+            r.SetResident(other);
+            var prefer = r.Look().Choose(other);
+            r.OnLock = () => r.Data.Busy=true;
+            f.Display(r.Run(prefer));
+            f.ShowSelectionFailure(prefer);
+            Check(hint.Text=="未设为首选，请在推理结束后重试" && r.Look().Data.Selected==preferred,
+                "只改首选被打断时明确反馈");
+            r.Data.Busy=false;
+            r.OnLock = () => r.Data.Instance="server-B";
+            var replaced = r.Run(r.Look());
+            f.Display(replaced);
+            f.ShowSelectionFailure(prefer);
+            Check(replaced.Data.Selected==null && hint.Text==replaced.Detail && r.Pauses==0 && r.Loads==0,
+                "新实例未核对时不沿用旧首选或旧操作反馈，也不误报尚未设置");
+            r.Store.SyncModels(r.Data,"");
+            f.Display(r.Look());
+            Check(hint.Text=="OpenCode 尚未设置首选","只有读到明确的空首选时才显示尚未设置");
+            File.Delete(file);
+            File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
+        }
+
         private static void RepeatedClick(Flyout f)
         {
             var win = f.Window;
@@ -470,6 +558,7 @@ namespace BasaltTray
                     !f.Part<TextBlock>("ModelMenuLabel").IsVisible,"单模型就绪保留名称，隐藏切换入口");
                 Confirmations(f);
                 ModelCards(f);
+                ConcurrentModelFeedback(f);
                 RepeatedClick(f);
                 foreach (int size in new[] {16,20,24,32,40,48})
                     using (var ready = Brand.Badge(Mode.Ready,size))
