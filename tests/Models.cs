@@ -34,6 +34,16 @@ namespace BasaltTray
 
         private static void ModelScenarios()
         {
+            foreach (var value in new object[] { null, "?", -1, 30000, true })
+            {
+                var partial = Multi(null, d => d["machine"] = new Dictionary<string,object> {
+                    { "gpu", new Dictionary<string,object> { { "total_mib",24576 }, { "used_mib",value } } }
+                });
+                Check(!partial.HasMemory,"缺失、无效或越界读数不能当作显存空闲");
+            }
+            Check(Multi(null,d => d["machine"] = new Dictionary<string,object> {
+                { "gpu", new Dictionary<string,object> { { "total_mib",24576 }, { "used_mib",0 } } }
+            }).HasMemory,"真实零占用与读数缺失可区分");
             Check(!Multi("one",d=>d.Remove("loading")).Active,"有完整模型状态时允许省略顶层 loading");
             Check(Multi(null,d=>{
                 d.Remove("loading");

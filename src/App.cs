@@ -28,10 +28,12 @@ namespace BasaltTray
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private View current = new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…");
         private View queued;
+        private View failedSelection;
         private Flyout menu;
         private TrayIcon tray;
         private bool working, exiting;
         private ActionKind acting;
+        private string selection;
         private long due, closedAt = -500, until;
         private string warning;
 
@@ -120,6 +122,7 @@ namespace BasaltTray
                 menu.Execute += action => {
                     if (acting != ActionKind.None || action.Action == ActionKind.None) return;
                     acting = action.Action;
+                    selection = action.Target;
                     Paint();
                     if (working) queued = action; else Begin(action,false);
                 };
@@ -163,13 +166,16 @@ namespace BasaltTray
 
         private void Paint()
         {
-            menu.Display(current,acting);
-            if (clock.ElapsedMilliseconds < until) menu.Note(warning);
+            menu.Display(current,acting,selection);
+            if (clock.ElapsedMilliseconds >= until) failedSelection = null;
+            else if (failedSelection != null) menu.ShowSelectionFailure(failedSelection);
+            else menu.Note(warning);
         }
 
         private void Warn(string text, Exception ex)
         {
             if (ex != null) Log("操作",ex);
+            failedSelection = null;
             warning = text;
             until = clock.ElapsedMilliseconds + 8500;
             menu.Note(text);
@@ -216,13 +222,20 @@ namespace BasaltTray
                 if (selecting!=null && (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
                     current.Data.Model!=selecting || !current.Data.Loaded))
                 {
-                    warning="切换未确认，请检查模型和显卡状态后重试。";
+                    failedSelection=click;
                     until=clock.ElapsedMilliseconds+8500;
                 }
                 else if (selecting!=null) until=0;
                 acting = ActionKind.None;
+                selection = null;
                 bool visible = menu != null && menu.Window.IsVisible;
-                if (visible) Paint();
+                if (visible)
+                {
+                    Paint();
+                    // 排队期间显存变紧或读数丢失，仍由用户在当前卡片上决定是否继续。
+                    if (current.SamePause(click) && current.Risk != click.Risk)
+                        menu.AskResume();
+                }
                 if (panelQueued)
                 {
                     panelQueued = false;

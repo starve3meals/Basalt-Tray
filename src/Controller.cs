@@ -27,6 +27,7 @@ namespace BasaltTray
     }
 
     internal enum ActionKind { None, Start, Pause, Resume, Finish, SelectModel }
+    internal enum ResumeRisk { None, LowMemory, UnknownMemory, UnknownRelease }
 
     // 数据来自同一次 /v1/status。显存按整卡 MiB 显示，不能当作本程序可回收量。
     internal sealed partial class Snapshot
@@ -34,7 +35,8 @@ namespace BasaltTray
         internal string Instance = "", Model = "";
         internal bool Loaded, Paused, Busy, Loading, Held, Starting;
         internal long Last, Started, Requests, InFlight;
-        internal double Used, Total, Temperature;
+        internal double Used = Double.NaN, Total, Temperature;
+        internal bool HasMemory { get { return Total > 0 && !Double.IsInfinity(Total) && Used >= 0 && Used <= Total; } }
         internal bool Online { get { return Instance.Length > 0; } }
         internal bool Active { get { return Busy || Loading || Held || Starting; } }
     }
@@ -46,6 +48,47 @@ namespace BasaltTray
         internal Snapshot Data;
         internal string Detail;
         internal string Target;
+        internal Claim Receipt;
+        internal bool Confirmed { get; private set; }
+
+        // 只使用本次暂停的进程计量。多模型唤醒仅回到待命，不能用上一个驻留模型推算首选。
+        internal long ReleasedMiB
+        {
+            get
+            {
+                if (Receipt == null || !(Receipt.After >= 0 && Receipt.Before > Receipt.After)) return 0;
+                return Receipt.Before.Value - Receipt.After.Value;
+            }
+        }
+        internal ResumeRisk Risk
+        {
+            get
+            {
+                if (Action != ActionKind.Resume || Data.Multiple) return ResumeRisk.None;
+                if (!Data.HasMemory) return ResumeRisk.UnknownMemory;
+                if (ReleasedMiB == 0) return ResumeRisk.UnknownRelease;
+                return Data.Total - Data.Used < ReleasedMiB ? ResumeRisk.LowMemory : ResumeRisk.None;
+            }
+        }
+
+        internal bool SamePause(View other)
+        {
+            return Action == ActionKind.Resume && other != null && other.Action == ActionKind.Resume &&
+                Receipt != null && other.Receipt != null && Data.Instance == other.Data.Instance &&
+                Data.Model == other.Data.Model && Data.Multiple == other.Data.Multiple &&
+                Receipt.Since == other.Receipt.Since && Receipt.Run == other.Receipt.Run &&
+                Receipt.Last == other.Receipt.Last && Receipt.Requests == other.Receipt.Requests &&
+                Receipt.Before == other.Receipt.Before && Receipt.After == other.Receipt.After;
+        }
+
+        // 确认只随这次点击进入串行队列，轮询快照和磁盘回执都不保存授权。
+        internal View ConfirmResume()
+        {
+            var intent = (View)MemberwiseClone();
+            intent.Confirmed = true;
+            return intent;
+        }
+
         internal View Choose(string id)
         {
             return new View(Mode,ActionKind.SelectModel,Data,Detail) { Target=id };
@@ -263,16 +306,16 @@ namespace BasaltTray
                 {
                     if (owner.Pending || owner.CheckAt > 0)
                         return new View(Mode.Draining, ActionKind.None, s, "模型已卸载，正在确认释放量");
-                    long freed = (owner.Before - owner.After) ?? 0;
-                    string pausedHint = freed >= 1024 ? "已释放约 " + (freed / 1024.0).ToString("0.0") + " GiB · 等待手动恢复" :
-                        "模型已卸载，后台请求不会唤醒";
-                    if (owner.After > 512) pausedHint = "模型已卸载，Basalt 仍占用部分显存";
-                    return new View(Mode.Paused, ActionKind.Resume, s, pausedHint);
+                    var paused = new View(Mode.Paused, ActionKind.Resume, s, "模型已卸载") { Receipt = owner };
+                    if (paused.ReleasedMiB >= 1024)
+                        paused.Detail = "已释放约 " + (paused.ReleasedMiB / 1024.0).ToString("0.0") + " GiB";
+                    if (owner.After > 512) paused.Detail = "模型已卸载，仍占用部分显存";
+                    return paused;
                 }
                 bool timeout = owner.Attempts >= 5;
                 return new View(Mode.Draining, timeout && !s.Active ? ActionKind.Finish : ActionKind.None,
-                    s, s.Active ? "已停止接收新请求，任务完成后将释放显存" :
-                    (timeout ? "仍有模型占用，请重试释放" : "已停止接收新请求，正在卸载模型"));
+                    s, s.Active ? "等待当前任务完成后释放显存" :
+                    (timeout ? "仍有模型占用，请重试释放" : "正在卸载模型并释放显存"));
             }
             if (s.Starting) return new View(Mode.Starting, ActionKind.None, s, "正在检查本地模型…");
             if (s.Active)
@@ -286,7 +329,7 @@ namespace BasaltTray
             {
                 long left = Math.Max(0, minutes * 60L - elapsed);
                 detail = left == 0 ? "模型已就绪，等待空闲检查" :
-                    "若无新请求，约 " + ((left + 59) / 60) + " 分钟后卸载";
+                    "约 " + ((left + 59) / 60) + " 分钟后自动卸载";
             }
             return new View(Mode.Ready, ActionKind.Pause, s, detail);
         }
@@ -429,8 +472,12 @@ namespace BasaltTray
                 if (action == ActionKind.Resume)
                 {
                     var check = Reconcile(fresh, now);
-                    if (check == null || check.Pending || check.CheckAt > 0 || fresh.Active || fresh.Loaded)
-                        return State(fresh, now, check);
+                    fresh.Selected = s.Selected;
+                    var resume = State(fresh, now, check);
+                    // 排队或等待互斥锁期间，暂停归属和其他程序的显存用量都可能变化。
+                    if (!resume.SamePause(clicked) || resume.Risk != clicked.Risk ||
+                        (resume.Risk != ResumeRisk.None && !clicked.Confirmed))
+                        return resume;
                     api.Resume(fresh);
                 }
                 else if (action == ActionKind.Pause || action == ActionKind.Finish || release)

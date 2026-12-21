@@ -1,7 +1,5 @@
 using System;
-using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -12,7 +10,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -25,17 +22,15 @@ namespace BasaltTray
         internal readonly Window Window;
         private readonly Button primary, open, interval, startup, quit, modelMenu;
         private readonly StackPanel choices;
-        private readonly Border modelOptions;
+        private readonly Grid modelOptions;
+        private readonly Button cancel, confirm;
         private readonly Border options, notice;
         private readonly UniformGrid times;
         private View shown;
         private ActionKind shownAction;
-        private string modelHint = "";
-        private void ShowHint()
-        {
-            Part<TextBlock>("Hint").Text = modelOptions.Visibility==Visibility.Visible ?
-                "选中后立即加载，OpenCode 将跟随此选择" : modelHint;
-        }
+        private string shownTarget;
+        private bool asking;
+        private bool Browsing { get { return modelOptions.Visibility == Visibility.Visible; } }
         private Forms.Screen monitor;
         private System.Drawing.Point anchor;
         private int minutes;
@@ -56,30 +51,17 @@ namespace BasaltTray
             interval = Part<Button>("IdleMenu"); startup = Part<Button>("Autorun"); quit = Part<Button>("Quit");
             options = Part<Border>("Options"); notice = Part<Border>("NoticeBox");
             times = Part<UniformGrid>("Times");
-            modelMenu=Part<Button>("ModelMenu");
-            modelOptions=Part<Border>("ModelOptions");
-            choices=Part<StackPanel>("ModelChoices");
+            modelMenu = Part<Button>("ModelMenu");
+            modelOptions = Part<Grid>("ModelOptions");
+            choices = Part<StackPanel>("ModelChoices");
+            cancel = Part<Button>("CancelResume");
+            confirm = Part<Button>("ConfirmResume");
             modelMenu.Click += delegate {
-                if (shown==null) return;
-                var data=shown.Data;
-                if (data.Models.Length==1 && data.CanChoose(data.Model)) Execute(shown.Choose(data.Model));
-                else ExpandModels(modelOptions.Visibility!=Visibility.Visible);
+                if (!modelMenu.IsEnabled || Browsing) return;
+                if (shown.Data.Multiple) ExpandModels(true);
+                else if (shown.Data.CanChoose(shown.Data.Model)) Execute(shown.Choose(shown.Data.Model));
             };
-            using (var icon = Brand.Base())
-            {
-                Part<Image>("Brand").Source = Imaging.CreateBitmapSourceFromHIcon(icon.Handle,
-                    Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(32,32));
-            }
-            for (int i = 0; i < 12; i++)
-            {
-                int y = 37 + i * 4;
-                string path = String.Format(CultureInfo.InvariantCulture,
-                    "M0,{0} C45,{1} 48,{2} 84,{3} S112,{4} 155,{5}",y,y+5,y-38,y-43,y-14,y-21);
-                Part<Canvas>("Contours").Children.Add(new ShapePath {
-                    Data = Geometry.Parse(path), Stroke = Brush("#79DACC"), StrokeThickness = 0.8,
-                    Opacity = 0.94 - i * 0.065
-                });
-            }
+            Part<Button>("BackToHome").Click += delegate { ExpandModels(false); modelMenu.Focus(); };
             foreach (int choice in LocalStore.Choices)
             {
                 int selected = choice;
@@ -92,7 +74,21 @@ namespace BasaltTray
                 b.Click += delegate { SetTimer(selected); Expand(false); interval.Focus(); };
                 times.Children.Add(b);
             }
-            primary.Click += delegate { if (shown != null) Execute(shown); };
+            primary.PreviewMouseLeftButtonDown += (sender, e) => { if (e.ClickCount > 1) e.Handled = true; };
+            primary.Click += delegate {
+                if (shown == null || !primary.IsEnabled || asking || Browsing) return;
+                Expand(false);
+                if (shown.Risk != ResumeRisk.None) AskResume();
+                else Execute(shown);
+            };
+            cancel.Click += delegate { CancelResume(); };
+            confirm.Click += delegate {
+                if (!asking || shown.Risk == ResumeRisk.None) return;
+                var intent = shown.ConfirmResume();
+                asking = false;
+                Display(shown);
+                Execute(intent);
+            };
             open.Click += delegate { Panel(); };
             quit.Click += delegate { Exit(); };
             interval.Click += delegate { Expand(!expanded); };
@@ -103,17 +99,23 @@ namespace BasaltTray
             Window.DpiChanged += delegate { if (Window.IsVisible) Window.Dispatcher.BeginInvoke(new Action(Place)); };
             Window.Closing += (sender, e) => { if (!AllowClose) { e.Cancel = true; Hide(); } };
             KeyboardNavigation.SetTabNavigation(Window, KeyboardNavigationMode.Cycle);
+            minutes = 30;
             Theme(UseDark());
-            UpdateOptions(30,false);
         }
 
         internal bool AllowClose { get; set; }
 
         private void KeyDown(object sender, KeyEventArgs args)
         {
+            if (args.IsRepeat && (args.Key == Key.Enter || args.Key == Key.Space))
+            {
+                args.Handled = true;
+                return;
+            }
             if (args.Key == Key.Escape)
             {
-                if (modelOptions.Visibility==Visibility.Visible) { ExpandModels(false); modelMenu.Focus(); }
+                if (asking) CancelResume();
+                else if (Browsing) { ExpandModels(false); modelMenu.Focus(); }
                 else if (expanded) { Expand(false); interval.Focus(); } else Hide();
                 args.Handled = true;
             }
@@ -140,27 +142,71 @@ namespace BasaltTray
             return brush;
         }
 
+        private void SetColor(string key, string night, string day)
+        {
+            Window.Resources[key] = Brush(dark ? night : day);
+        }
+
         internal void Theme(bool value)
         {
             dark = value;
-            var r = Window.Resources;
-            r["SurfaceColor"] = Brush(dark ? "#181E27" : "#FCFDFE");
-            r["Edge"] = Brush(dark ? "#34404D" : "#DFE6ED");
-            r["Ink"] = Brush(dark ? "#F1F5FA" : "#152536");
-            r["Muted"] = Brush(dark ? "#ADBBCB" : "#526477");
-            r["Accent"] = Brush(dark ? "#79DECC" : "#056D63");
-            r["OnAccent"] = Brush(dark ? "#092F2C" : "#FFFFFF");
-            r["Over"] = Brush(dark ? "#99E7DE" : "#224563");
-            r["Inset"] = Brush(dark ? "#0E151F" : "#EDF2F6");
-            r["Focus"] = Brush(dark ? "#B1EFFF" : "#1487AF");
-            r["NoticeColor"] = Brush(dark ? "#40311D" : "#FFF3DC");
-            r["NoticeText"] = Brush(dark ? "#FFDC96" : "#804604");
-            if (shown != null) Display(shown,shownAction);
+            SetColor("Surface", "#1B2027", "#FDFEFF");
+            SetColor("Edge", "#353C46", "#D9E0E7");
+            SetColor("Ink", "#F4F7FA", "#172232");
+            SetColor("MenuInk", "#DDE3EA", "#263446");
+            SetColor("Muted", "#B6C0CE", "#47596D");
+            SetColor("Quiet", "#9CAABD", "#5D6E80");
+            SetColor("Divider", "#343D48", "#E2E7EE");
+            SetColor("Control", "#2B343F", "#FAFBFD");
+            SetColor("Mint", "#80DECC", "#087564");
+            SetColor("OnMint", "#0B302C", "#FFFFFF");
+            SetColor("Caution", "#F1BF76", "#9A530C");
+            SetColor("Amber", "#EDB164", "#B26A12");
+            SetColor("Switch", "#229380", "#097766");
+            SetColor("Meter", "#70D6C1", "#128371");
+            SetColor("Focus", "#95D9FF", "#086CA8");
+            SetColor("Blue", "#80B3FA", "#3171AE");
+            SetColor("CardInk", "#F1F7FA", "#152D36");
+            SetColor("CardMuted", "#B1C4CF", "#455F69");
+            SetColor("SoftButton", "#264249", "#E0EFEC");
+            SetColor("SoftBorder", "#47616D", "#C2D3D5");
+            SetColor("CardEdge", "#344651", "#DFE5EB");
+            SetColor("Rail", "#3D515D", "#D8E1E6");
+            SetColor("Link", "#70D6C1", "#096B5C");
+            SetColor("Fault", "#FF959D", "#B43440");
+            SetColor("Handoff", "#C1A4F6", "#7653AA");
+            SetColor("Inset", "#151A21", "#EDF2F6");
+            SetColor("NoticeColor", "#40311D", "#FFF3DC");
+            SetColor("NoticeText", "#FFDC96", "#804604");
+            var bg = new LinearGradientBrush { StartPoint = new Point(0,0), EndPoint = new Point(1,1) };
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#222D39" : "#F6F8FB").Color,0));
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#21313B" : "#F2F5F8").Color,.72));
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#20363F" : "#EFF3F7").Color,1));
+            Part<Border>("Card").Background = bg;
+            UpdateOptions(minutes,autorun);
+            if (shown != null) Display(shown,shownAction,shownTarget);
+        }
+
+        internal void AskResume()
+        {
+            if (shown == null || shown.Risk == ResumeRisk.None || shownAction != ActionKind.None || Browsing) return;
+            Expand(false);
+            asking = true;
+            Display(shown);
+            cancel.Focus();
+        }
+
+        private void CancelResume()
+        {
+            if (!asking) return;
+            asking = false;
+            Display(shown);
+            primary.Focus();
         }
 
         private void Expand(bool show)
         {
-            if (show) ExpandModels(false);
+            if (show && (asking || Browsing)) return;
             options.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             Part<ShapePath>("Chevron").RenderTransform = new RotateTransform(show ? 180 : 0);
             expanded = show;
@@ -174,15 +220,15 @@ namespace BasaltTray
             Part<TextBlock>("Interval").Text = caption;
             AutomationProperties.SetName(interval, "空闲自动卸载，" + caption);
             AutomationProperties.SetName(startup, "登录时自动启动，" + (autorun ? "已开启" : "已关闭"));
-            Part<Border>("Track").Background = autorun ? Brush(dark ? "#249D8A" : "#08796B") :
+            Part<Border>("Track").Background = autorun ? (System.Windows.Media.Brush)Window.Resources["Switch"] :
                 Brush(dark ? "#536273" : "#A1ADBA");
             Part<System.Windows.Shapes.Ellipse>("Knob").HorizontalAlignment =
                 autorun ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             foreach (Button b in times.Children)
             {
                 bool selected = minutes == (int)b.Tag;
-                b.Background = selected ? (System.Windows.Media.Brush)Window.Resources["Accent"] : Brushes.Transparent;
-                b.Foreground = (System.Windows.Media.Brush)Window.Resources[selected ? "OnAccent" : "Ink"];
+                b.Background = selected ? (System.Windows.Media.Brush)Window.Resources["Mint"] : Brushes.Transparent;
+                b.Foreground = (System.Windows.Media.Brush)Window.Resources[selected ? "OnMint" : "Ink"];
                 b.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             }
         }
@@ -206,81 +252,166 @@ namespace BasaltTray
 
         private static string PrettyName(string alias)
         {
-            if (string.IsNullOrWhiteSpace(alias)) return "Basalt";
-            string s = alias.Replace('-', ' ').Replace('_',' ').Trim();
-            if (s.StartsWith("qwen", StringComparison.OrdinalIgnoreCase))
-                return "Qwen" + s.Substring(4).ToUpperInvariant();
-            return s;
+            if (String.IsNullOrWhiteSpace(alias)) return "Basalt";
+            string s = alias.Replace('-', ' ').Trim();
+            if (!s.StartsWith("qwen", StringComparison.OrdinalIgnoreCase)) return s;
+            string[] parts = s.Split(new[] {' '}, StringSplitOptions.RemoveEmptyEntries);
+            parts[0] = "Qwen" + parts[0].Substring(4);
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string token = parts[i];
+                parts[i] = Array.Exists(token.ToCharArray(),Char.IsDigit) ? token.ToUpperInvariant() :
+                    Char.ToUpperInvariant(token[0]) + token.Substring(1);
+            }
+            return String.Join(" ",parts);
+        }
+
+        // 长别名优先保留尾部量化规格。按实际字宽截断，避免仅末尾不同的两个模型显示成同一行。
+        private string FitName(string name, double width, double size, FontWeight weight)
+        {
+            var label = new TextBlock { Text = name, FontSize = size, FontWeight = weight, FontFamily = Window.FontFamily };
+            var limit = new Size(Double.PositiveInfinity, Double.PositiveInfinity);
+            label.Measure(limit);
+            if (label.DesiredSize.Width <= width) return name;
+            int[] chars = StringInfo.ParseCombiningCharacters(name);
+            int tail = Math.Max(name.LastIndexOf(' ') + 1, chars[Math.Max(0,chars.Length-10)]);
+            if (tail == 0) return name;
+            string suffix = "… " + name.Substring(tail);
+            int left = 0, right = Array.BinarySearch(chars,tail);
+            while (left < right)
+            {
+                int mid = (left + right + 1) / 2;
+                label.Text = name.Substring(0,chars[mid]) + suffix;
+                label.Measure(limit);
+                if (label.DesiredSize.Width <= width) left = mid;
+                else right = mid-1;
+            }
+            string prefix = name.Substring(0,chars[left]).TrimEnd(' ','·');
+            int space = prefix.LastIndexOf(' ');
+            if (space >= 5 && name[chars[left]] != ' ')
+                prefix = prefix.Substring(0,space);
+            return prefix + suffix;
         }
 
         private void ExpandModels(bool show)
         {
+            if (show && (!modelMenu.IsEnabled || !shown.Data.Multiple || asking)) return;
             if (show) Expand(false);
-            modelOptions.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
-            ShowHint();
-            Part<ShapePath>("ModelArrow").RenderTransform = new RotateTransform(show ? 180 : 0);
-            if (show)
-            {
-                Part<ScrollViewer>("ModelScroll").ScrollToTop();
-                foreach (Button row in choices.Children)
-                    if (row.IsEnabled) { row.Focus(); break; }
-            }
+            modelOptions.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            Part<StackPanel>("Home").Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            if (!show) return;
+            UpdateRows(shown.Data);
+            Part<ScrollViewer>("ModelScroll").ScrollToTop();
+            Part<Button>("BackToHome").Focus();
         }
 
         private Button NewChoice(string id)
         {
+            var action = new TextBlock { FontSize=11.5, Margin=new Thickness(12,0,0,0), VerticalAlignment=VerticalAlignment.Center };
+            var full = PrettyName(id);
+            var name = new TextBlock { Text=full, FontSize=13.5, TextTrimming=TextTrimming.CharacterEllipsis };
+            // 滚动条和右侧状态都会占用空间。按最终列宽排字，避免 WPF 再次截掉量化后缀。
+            name.SizeChanged += delegate { FitRowName(name,full); };
+            var loaded = new TextBlock { Text="已加载", FontSize=11, Margin=new Thickness(0,1,0,0) };
+            loaded.SetResourceReference(TextBlock.ForegroundProperty,"CardMuted");
+            var summary = new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+            summary.Children.Add(name);
+            summary.Children.Add(loaded);
             var grid = new DockPanel();
-            var note = new TextBlock { FontSize=12, Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center };
-            DockPanel.SetDock(note,Dock.Right);
-            grid.Children.Add(note);
-            grid.Children.Add(new TextBlock { Text=PrettyName(id), TextTrimming=TextTrimming.CharacterEllipsis,
-                VerticalAlignment=VerticalAlignment.Center });
-            var row = new Button { Content=grid, MinHeight=36, FontSize=13, Tag=id, ToolTip=id, Opacity=1 };
+            DockPanel.SetDock(action,Dock.Right);
+            grid.Children.Add(action);
+            grid.Children.Add(summary);
+            var row = new Button { Content=grid, Height=46, Margin=new Thickness(0,3,0,3),
+                Padding=new Thickness(12,0,12,0), Tag=id };
+            ToolTipService.SetShowOnDisabled(row,true);
             row.Click += delegate {
-                if (shown==null || !shown.Data.CanChoose(id)) return;
-                var intent=shown.Choose(id);
+                if (!Browsing || !modelMenu.IsEnabled || !shown.Data.CanChoose(id)) return;
+                var intent = shown.Choose(id);
                 ExpandModels(false);
                 Execute(intent);
             };
             return row;
         }
 
-        private void DisplayModels(View v)
+        private void FitRowName(TextBlock name, string full)
         {
-            Snapshot d=v.Data;
-            bool visible=d.Multiple || (d.Models.Length==1 && (v.Mode==Mode.Cold || d.Selected!=d.Model));
-            modelMenu.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
-            if (!visible) { ExpandModels(false); return; }
-            bool allowed=(v.Mode==Mode.Cold || v.Mode==Mode.Ready) && !d.Active && !d.Paused;
-            Part<TextBlock>("ModelMenuLabel").Text=d.Multiple ? "切换" : d.Loaded ? "首选" : "加载";
-            AutomationProperties.SetName(modelMenu,"选择本地模型，共 " + d.Models.Length + " 个");
-            if (!allowed) ExpandModels(false);
-            modelMenu.IsEnabled=allowed && (d.Multiple || d.CanChoose(d.Model));
-            bool rebuild=choices.Children.Count!=d.Models.Length;
-            for(int i=0; !rebuild && i<d.Models.Length; i++)
-                rebuild=(string)((Button)choices.Children[i]).Tag!=d.Models[i].Id;
+            if (name.ActualWidth > 4)
+                name.Text = FitName(full,name.ActualWidth-3,name.FontSize,name.FontWeight);
+        }
+
+        // 保留同一目录的控件实例，让轮询不打断键盘焦点和列表滚动。
+        private void UpdateRows(Snapshot d)
+        {
+            bool rebuild = choices.Children.Count != d.Models.Length;
+            for (int i=0; !rebuild && i<d.Models.Length; i++)
+                rebuild = (string)((Button)choices.Children[i]).Tag != d.Models[i].Id;
             if (rebuild)
             {
                 choices.Children.Clear();
-                foreach (var m in d.Models) choices.Children.Add(NewChoice(m.Id));
+                foreach (var model in d.Models) choices.Children.Add(NewChoice(model.Id));
             }
-            for(int i=0; i<d.Models.Length; i++)
+            for (int i=0; i<d.Models.Length; i++)
             {
-                var m=d.Models[i];
-                var row=(Button)choices.Children[i];
-                bool selected=m.Id==d.Selected;
-                row.IsEnabled=allowed && d.CanChoose(m.Id);
-                row.Opacity=m.State=="failed" ? 0.78 : 1;
-                string status=m.State=="failed" ? "不可用" : m.State=="starting" ? "检查中" :
-                    m.State=="loading" ? "加载中" : m.State=="loaded" ? "已加载" : "未加载";
-                string label=selected ? "首选 · " + status : status;
-                var note=(TextBlock)((DockPanel)row.Content).Children[0];
-                note.Text=label;
-                note.SetResourceReference(TextBlock.ForegroundProperty,selected ? "Accent" : "Muted");
-                row.FontWeight=selected ? FontWeights.SemiBold : FontWeights.Normal;
-                row.SetResourceReference(Button.BackgroundProperty,selected ? "SurfaceColor" : "Inset");
-                AutomationProperties.SetName(row,m.Id + "，" + label);
+                var m = d.Models[i];
+                var row = (Button)choices.Children[i];
+                bool selected = m.Id == d.Selected, resident = m.State == "loaded";
+                string state = !m.Available ? (selected ? "首选 · 不可用" : "不可用") :
+                    resident ? (selected ? "已加载 · 首选" : "已加载") : selected ? "首选" : "未加载";
+                string verb = !m.Available ? "暂时无法使用" : !resident ? "加载并设为首选" :
+                    selected ? "当前模型已是首选" : "设为首选";
+                string description = m.Id + "，" + state + "，" + verb;
+                if (AutomationProperties.GetName(row) == description) continue;
+                row.IsEnabled = d.CanChoose(m.Id);
+                row.Opacity = m.Available ? 1 : 0.65;
+                if (resident) row.SetResourceReference(Button.BackgroundProperty,"SoftButton");
+                else row.Background = Brushes.Transparent;
+                row.ToolTip = m.Id + " · " + verb;
+                AutomationProperties.SetName(row,description);
+                var grid = (DockPanel)row.Content;
+                var action = (TextBlock)grid.Children[0];
+                var summary = (StackPanel)grid.Children[1];
+                var label = (TextBlock)summary.Children[0];
+                summary.Children[1].Visibility = resident && !selected ? Visibility.Visible : Visibility.Collapsed;
+                action.Text = resident && !selected ? verb : state;
+                action.SetResourceReference(TextBlock.ForegroundProperty,resident ? "Link" : selected ? "CardInk" : "Quiet");
+                action.FontWeight = label.FontWeight = resident ? FontWeights.SemiBold : FontWeights.Normal;
+                FitRowName(label,PrettyName(m.Id));
             }
+        }
+
+        private void DisplayModels(View v, bool work)
+        {
+            var d = v.Data;
+            bool available = (v.Mode == Mode.Ready || v.Mode == Mode.Cold) && !work && !asking && !d.Active && !d.Paused;
+            bool single = d.Models.Length == 1 && d.CanChoose(d.Model) && available;
+            modelMenu.IsEnabled = available && (d.Multiple || single);
+            if (Browsing && (!modelMenu.IsEnabled || !d.Multiple)) ExpandModels(false);
+            if (Browsing) UpdateRows(d);
+            var arrow = Part<ShapePath>("ModelArrow");
+            arrow.Visibility = d.Multiple ? Visibility.Visible : Visibility.Collapsed;
+            arrow.Opacity = modelMenu.IsEnabled ? 1 : .35;
+            var label = Part<TextBlock>("ModelMenuLabel");
+            label.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
+            label.Text = d.Loaded ? "首选" : "加载";
+
+            string id = d.Model;
+            if (d.Multiple && !d.Loaded && !d.Loading)
+            {
+                var preferred = d.Find(d.Selected);
+                id = preferred != null && preferred.Available ? d.Selected : "";
+            }
+            string name = d.Multiple && String.IsNullOrEmpty(id) ?
+                (available ? "选择本地模型" : "本地模型") : PrettyName(id);
+            var model = Part<TextBlock>("Model");
+            double width = primary.Visibility == Visibility.Visible ? 211 : 289;
+            model.Text = FitName(name,width - (d.Multiple ? 19 : single ? 36 : 0),model.FontSize,model.FontWeight);
+            string tip = String.IsNullOrEmpty(id) ? name : id;
+            if (d.Multiple)
+                tip += " · " + (available ? "切换模型" : work ? "请等待当前操作完成" :
+                    v.Mode == Mode.Handoff ? "显卡交接中" : d.Paused || d.Held ? "恢复后可切换" : "当前任务完成后可切换");
+            else if (single) tip += d.Loaded ? " · 设为 OpenCode 首选" : " · 加载并设为首选";
+            modelMenu.ToolTip = tip;
+            AutomationProperties.SetName(modelMenu,tip);
         }
 
         internal static string Caption(View v)
@@ -305,101 +436,175 @@ namespace BasaltTray
 
         private void ShowBadge(Mode mode, string label = null)
         {
-            var neutral = mode == Mode.Cold;
-            var amber = mode == Mode.Draining || mode == Mode.Paused || mode == Mode.External;
-            var red = mode == Mode.Offline || mode == Mode.Fault;
-            var blue = mode == Mode.Busy || mode == Mode.Starting;
-            var purple = mode == Mode.Handoff;
-            string fg = dark ? (neutral?"#D2DCEA":amber?"#FFCE83":blue?"#A7D6FF":purple?"#D6C4FF":"#78E6C2") :
-                (neutral?"#53647A":amber?"#96510E":blue?"#165AAE":purple?"#6948A8":"#006A4C");
-            string bg = dark ? (neutral?"#303A48":amber?"#49361D":blue?"#1A3A58":purple?"#3E305C":"#153F36") :
-                (neutral?"#E9EFF5":amber?"#FFF0D7":blue?"#E3F0FF":purple?"#F0E8FF":"#DDF6ED");
-            if (red) { fg = dark ? "#FFAFB4" : "#AD333C"; bg = dark ? "#54272D" : "#FFE9EB"; }
-            Part<Border>("Badge").Background = Brush(bg);
-            Part<System.Windows.Shapes.Ellipse>("Dot").Fill = Brush(fg);
-            var badge = Part<TextBlock>("Status");
-            badge.Text = label ?? Label(mode); badge.Foreground = Brush(fg);
+            string color;
+            switch (mode)
+            {
+                case Mode.Ready: color = "Meter"; break;
+                case Mode.Draining: case Mode.Paused: case Mode.External: color = "Amber"; break;
+                case Mode.Busy: case Mode.Starting: color = "Blue"; break;
+                case Mode.Fault: case Mode.Offline: color = "Fault"; break;
+                case Mode.Handoff: color = "Handoff"; break;
+                default: color = "Quiet"; break;
+            }
+            Part<System.Windows.Shapes.Ellipse>("Dot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty,color);
+            Part<TextBlock>("Status").Text = label ?? Label(mode);
+        }
+
+        private static string GiB(double mib)
+        {
+            return (mib / 1024.0).ToString("0.0",CultureInfo.InvariantCulture);
+        }
+
+        private string Hint(View v)
+        {
+            var d = v.Data;
+            if (asking && v.Risk != ResumeRisk.LowMemory) return "恢复后可能立即加载模型";
+            if (v.Risk == ResumeRisk.LowMemory)
+                return (asking ? "当前可用约 " : "可用约 ") + GiB(d.Total - d.Used) +
+                    " GiB · 上次释放约 " + GiB(v.ReleasedMiB) + " GiB";
+            if (!d.Multiple) return v.Detail;
+            var preferred = d.Find(d.Selected);
+            bool valid = preferred != null && preferred.Available;
+            if (v.Mode == Mode.Paused)
+                return valid ? "首选模型 · 未加载" : "当前没有已加载的模型";
+            if (v.Mode == Mode.Cold)
+                return valid ? "首选模型 · 按需加载" : "选择模型后立即加载";
+            if (v.Mode == Mode.Ready && d.Model != d.Selected)
+            {
+                if (valid) return "OpenCode 首选 " + PrettyName(d.Selected);
+                return d.Selected.Length > 0 ? "OpenCode 首选不可用" : "OpenCode 尚未设置首选";
+            }
+            return v.Detail;
         }
 
         // 操作期间保留真实快照，按实际点击的动作同步按钮、角标和说明。
         private void ShowAction(View v, ActionKind action)
         {
             var d = v.Data;
-            string hint = v.Detail;
+            string hint = Hint(v);
             string caption = Caption(v);
+            string button = "";
             switch (action)
             {
                 case ActionKind.Pause:
-                    ShowBadge(Mode.Draining,"暂停中");
+                    button = "暂停中";
+                    ShowBadge(Mode.Draining,button);
                     caption = "正在暂停…";
                     hint = d.Active ? "当前任务完成后将释放显存" : "暂停后将不再接收新请求";
                     break;
                 case ActionKind.Resume:
-                    ShowBadge(Mode.Busy,"恢复中");
+                    button = "恢复中";
+                    ShowBadge(Mode.Busy,button);
                     caption = "正在恢复…";
                     hint = "恢复后可接收新请求";
                     break;
                 case ActionKind.Finish:
+                    button = "释放中";
                     ShowBadge(Mode.Draining);
                     caption = "正在释放显存…";
                     hint = "正在重试卸载模型";
                     break;
                 case ActionKind.Start:
+                    button = "启动中";
                     ShowBadge(Mode.Starting);
-                    caption = "正在启动…";
+                    caption = hint = "正在启动…";
                     break;
                 case ActionKind.SelectModel:
-                    ShowBadge(Mode.Busy,"切换中");
+                    button = "切换中";
+                    ShowBadge(Mode.Busy,button);
                     caption = "正在切换模型…";
+                    hint = String.IsNullOrEmpty(shownTarget) ? caption :
+                        d.Loaded && d.Model == shownTarget ? "正在更新 OpenCode 首选" : "正在加载 " + PrettyName(shownTarget);
                     break;
                 default:
-                    ShowBadge(v.Mode, v.Mode == Mode.Draining && d.Active ? "暂停中" : null);
-                    if (v.Mode == Mode.Cold && d.Multiple && (d.Find(d.Selected)==null || !d.Find(d.Selected).Available))
-                        hint="请选择可用模型，再使用 OpenCode 跟随功能";
+                    ShowBadge(v.Mode, v.Mode == Mode.Draining && d.Active ? "暂停中" :
+                        v.Mode == Mode.Busy ? (d.Loading ? "加载中" : "推理中") :
+                        v.Mode == Mode.Handoff ? "由 ComfyUI 管理" : null);
+                    switch (v.Action)
+                    {
+                        case ActionKind.Start: button = "启动"; break;
+                        case ActionKind.Pause: button = "暂停"; break;
+                        case ActionKind.Resume: button = "恢复"; break;
+                        case ActionKind.Finish: button = "重试释放"; break;
+                        default:
+                            if (v.Mode == Mode.Draining)
+                                button = d.Active ? "等待中" : d.Loaded ? "释放中" : "核对中";
+                            break;
+                    }
                     break;
             }
-            modelHint = hint;
-            ShowHint();
-            Part<TextBlock>("PrimaryText").Text = caption;
+            bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking;
+            bool accent = enabled && (v.Action == ActionKind.Resume || v.Action == ActionKind.Start);
+            primary.IsEnabled = enabled;
+            primary.Visibility = asking || button.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            primary.SetResourceReference(Control.BackgroundProperty,accent ? "Mint" : "SoftButton");
+            primary.SetResourceReference(Control.ForegroundProperty,accent ? "OnMint" : "CardInk");
+            if (accent) primary.BorderBrush = Brushes.Transparent;
+            else primary.SetResourceReference(Control.BorderBrushProperty,"SoftBorder");
+            primary.ToolTip = caption;
             AutomationProperties.SetName(primary,caption);
+            Part<TextBlock>("PrimaryText").Text = button;
+            var icon = Part<ShapePath>("ActionIcon");
+            icon.Visibility = enabled && v.Action != ActionKind.Finish ? Visibility.Visible : Visibility.Collapsed;
+            icon.Data = Geometry.Parse(v.Action == ActionKind.Pause ?
+                "M0,0 H4 V14 H0 Z M8,0 H12 V14 H8 Z" : "M1,0 L12,7 L1,14 Z");
+            SetDetail(hint);
+            Part<Grid>("Readings").Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
+            Part<Grid>("Question").Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
+            if (asking)
+            {
+                string reason = v.Risk == ResumeRisk.LowMemory ? "显存可能不足" :
+                    v.Risk == ResumeRisk.UnknownMemory ? "可用显存未知" : "缺少释放记录";
+                Part<TextBlock>("QuestionText").Text = reason;
+                AutomationProperties.SetHelpText(cancel,reason + "，" + hint);
+                AutomationProperties.SetHelpText(confirm,reason + "，" + hint);
+            }
         }
 
-        internal void Display(View v, ActionKind action = ActionKind.None)
+        private void SetDetail(string hint, bool warning = false)
         {
+            var detail = Part<TextBlock>("Hint");
+            detail.Text = FitName(hint,primary.Visibility == Visibility.Visible ? 213 : 295,detail.FontSize,detail.FontWeight);
+            detail.SetResourceReference(TextBlock.ForegroundProperty,warning ? "Caution" : "CardMuted");
+            detail.ToolTip = hint;
+            AutomationProperties.SetName(detail,hint);
+        }
+
+        internal void ShowSelectionFailure(View intent)
+        {
+            if (shownAction != ActionKind.None ||
+                (shown.Mode != Mode.Ready && shown.Mode != Mode.Cold && shown.Mode != Mode.Fault)) return;
+            var d = shown.Data;
+            if (d.Loaded && d.Model == intent.Target && d.Selected == intent.Target) return;
+            // 重新读到首选且与点击前一致时，才向用户承诺首选已保留。
+            bool retained = d.Selected.Length > 0 && d.Selected == intent.Data.Selected && d.Selected != intent.Target;
+            SetDetail(retained ? "切换未成功，已保留原首选" : "切换未确认，请检查模型状态",true);
+        }
+
+        internal void Display(View v, ActionKind action = ActionKind.None, string target = null)
+        {
+            bool work = action != ActionKind.None;
+            if (asking && (work || !v.SamePause(shown) || v.Risk != shown.Risk)) asking = false;
+            if (Browsing && (work || v.Data.Instance != shown.Data.Instance)) ExpandModels(false);
+            if (work && expanded) Expand(false);
             shown = v;
             shownAction = action;
+            shownTarget = target;
             var d = v.Data;
-            bool work = action != ActionKind.None;
-            var model = Part<TextBlock>("Model");
-            DisplayModels(v);
-            string name=d.Multiple && !d.Loaded && !d.Loading ? d.Selected : d.Model;
-            model.Text = name=="" && d.Multiple ? "选择本地模型" : PrettyName(name);
-            model.ToolTip = name.Length > 0 ? name : null;
-            modelMenu.ToolTip = name.Length > 0 ? name : null;
-            if (work)
-            {
-                ExpandModels(false);
-                modelMenu.IsEnabled = false;
-            }
-            choices.IsEnabled = !work;
             ShowAction(v,action);
-            Part<TextBlock>("Used").Text = d.Total > 0 ? (d.Used/1024).ToString("0.0") : "—";
-            Part<TextBlock>("Capacity").Text = d.Total > 0 ? "/ " + (d.Total/1024).ToString("0.0") + " GiB" : "";
-            Part<Border>("Meter").Width = d.Total > 0 ? Math.Min(296,Math.Max(0,296*d.Used/d.Total)) : 0;
+            DisplayModels(v,work);
+            Part<TextBlock>("Used").Text = d.HasMemory ? GiB(d.Used) : "—";
+            Part<TextBlock>("Capacity").Text = d.HasMemory ? "/ " + GiB(d.Total) + " GiB" : "";
+            Part<Border>("Meter").Width = d.HasMemory ? 296 * (d.Used / d.Total) : 0;
             Part<TextBlock>("Temp").Text = Math.Round(d.Temperature) + " °C";
             Part<StackPanel>("Heat").Visibility = d.Temperature > 0 ? Visibility.Visible : Visibility.Collapsed;
-            bool pause = v.Action == ActionKind.Pause;
-            Part<ShapePath>("ActionIcon").Data = Geometry.Parse(pause ?
-                "M1,0 H6 V16 H1 Z M10,0 H15 V16 H10 Z" : "M2,0 L16,8 L2,16 Z");
-            primary.IsEnabled = !work && v.Action != ActionKind.None;
-            Part<ShapePath>("ActionIcon").Visibility = primary.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
             bool keepPaused = action != ActionKind.Resume && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
             string quitLabel = keepPaused ? "保持暂停并退出托盘" : "退出托盘";
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
-            Note(!work && v.Mode == Mode.Paused ? "恢复后可能立即加载模型，请确保显存充足。" : "");
+            Note("");
             open.IsEnabled = !work && d.Online;
-            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work;
+            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking;
             quit.IsEnabled = !work && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
         }
 
@@ -451,7 +656,7 @@ namespace BasaltTray
         {
             anchor = point;
             monitor = Forms.Screen.FromPoint(point);
-            if (dark != UseDark()) { Theme(!dark); UpdateOptions(minutes,autorun); }
+            if (dark != UseDark()) Theme(!dark);
             Window.Opacity = 0;
             Window.Show();
             Window.UpdateLayout();
@@ -466,6 +671,7 @@ namespace BasaltTray
             if (!Window.IsVisible) return;
             Expand(false);
             ExpandModels(false);
+            if (asking) CancelResume();
             Window.Hide();
             if (Closed != null) Closed();
         }

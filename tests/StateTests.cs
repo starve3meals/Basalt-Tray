@@ -9,7 +9,8 @@ namespace BasaltTray
         private sealed class Rig : IService, IGuard, IDisposable
         {
             internal readonly Snapshot Data = new Snapshot {
-                Instance = "server-A", Model = "example", Loaded = true, Last = 1000, Requests = 2
+                Instance = "server-A", Model = "example", Loaded = true, Last = 1000, Requests = 2,
+                Used = 2000, Total = 24576, Temperature = 55
             };
             internal readonly LocalStore Store;
             internal long Time = 1100;
@@ -50,7 +51,8 @@ namespace BasaltTray
                 if (DropNextRead) { DropNextRead=false; throw new IOException("回执后的查询中断"); }
                 return new Snapshot {Instance=Data.Instance,Model=Data.Model,Started=Data.Started,Models=Data.Models,
                     Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,InFlight=Data.InFlight,
-                    Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests};
+                    Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests,
+                    Used=Data.Used,Total=Data.Total,Temperature=Data.Temperature};
             }
             public long? Dedicated(Snapshot s)
             {
@@ -98,6 +100,64 @@ namespace BasaltTray
                 RequireLock(s); Resumes++;
                 Data.Paused=false; Data.Loaded=!Data.Multiple;
             }
+        }
+
+        private static View PauseAndMeasure(Rig r)
+        {
+            r.Run(r.Look());
+            r.Time += 3;
+            return r.Run();
+        }
+
+        private static void ResumeScenarios()
+        {
+            var r = new Rig();
+            var paused = PauseAndMeasure(r);
+            Check(paused.Risk==ResumeRisk.None && paused.ReleasedMiB==22000,"单模型核对本次进程释放量");
+            r.Data.Used = r.Data.Total - paused.ReleasedMiB;
+            Check(r.Look().Risk==ResumeRisk.None,"可用量恰好等于释放量时不多问");
+            r.Data.Used++;
+            var low = r.Run(paused);
+            Check(low.Risk==ResumeRisk.LowMemory && r.Resumes==0,"排队后可用显存不足不发恢复");
+            Check(r.Run(low).Mode==Mode.Paused && !low.Confirmed && r.Resumes==0,"未确认不能绕过提醒");
+            var confirmed = low.ConfirmResume();
+            Check(!low.Confirmed && confirmed.Confirmed && confirmed.SamePause(low),"确认与轮询结果隔离");
+            r.OnLock = () => r.Data.Used = Double.NaN;
+            var unknown = r.Run(confirmed);
+            Check(unknown.Risk==ResumeRisk.UnknownMemory && r.Resumes==0,"持锁后风险类别变化须重新确认");
+            Check(r.Run(unknown.ConfirmResume()).Mode==Mode.Ready && r.Resumes==1,"读数未知仍可手动确认恢复");
+            r.Run(confirmed);
+            Check(r.Resumes==1,"过期确认不重复恢复");
+
+            r = new Rig();
+            paused = PauseAndMeasure(r);
+            r.OnLock = () => r.Data.Used = 9000;
+            low = r.Run(paused);
+            Check(low.Risk==ResumeRisk.LowMemory && r.Resumes==0,"持锁后再读一次可用量");
+            r.OnLock = () => r.Occupied = true;
+            Check(r.Run(low.ConfirmResume()).Mode==Mode.Handoff && r.Resumes==0,"手动确认不能绕过显卡交接");
+            r.Occupied = false;
+            r.OnLock = () => {
+                var other = r.Store.Owner;
+                other.Since++;
+                r.Store.Owner = other;
+            };
+            Check(r.Run(low.ConfirmResume()).Mode==Mode.Paused && r.Resumes==0,"相同进程的另一次暂停不能复用确认");
+            r.OnLock = null;
+            Check(r.Run(r.Look().ConfirmResume()).Mode==Mode.Ready && r.Resumes==1,"当前暂停可单独核准");
+
+            r = new Rig();
+            r.Used = null;
+            var noEstimate = PauseAndMeasure(r);
+            Check(noEstimate.Risk==ResumeRisk.UnknownRelease && noEstimate.ReleasedMiB==0 &&
+                r.Run(noEstimate).Mode==Mode.Paused && r.Resumes==0,"无计量基线不伪造模型占用");
+            Check(r.Run(noEstimate.ConfirmResume()).Mode==Mode.Ready && r.Resumes==1,"无计量仍可确认");
+            r = Models("two");
+            r.Data.Used = Double.NaN;
+            paused = PauseAndMeasure(r);
+            Check(paused.ReleasedMiB>0 && paused.Risk==ResumeRisk.None &&
+                r.Run(paused).Mode==Mode.Cold && r.Resumes==1 && r.Loads==0,"多模型回待命不拿上一模型估算，不触发加载");
+            File.Delete(Path.Combine(Drive,"models.json"));
         }
 
         private static void Scenarios()
@@ -239,6 +299,7 @@ namespace BasaltTray
             r.Stuck=false;r.Run(r.Look());r.Time+=3;
             Check(r.Run().Mode==Mode.Paused && r.Pauses==6,"用户重试可恢复流程");
             r.Store.Owner=null;
+            ResumeScenarios();
             File.Delete(Path.Combine(Drive,"idle-minutes.txt"));
         }
     }

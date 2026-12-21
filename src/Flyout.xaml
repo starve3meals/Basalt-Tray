@@ -3,31 +3,33 @@
         Title="Basalt 本地模型" SizeToContent="WidthAndHeight"
         WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize" ShowInTaskbar="False"
         Topmost="True" Background="Transparent" WindowStartupLocation="Manual"
-        FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="{DynamicResource Ink}"
-        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{DynamicResource Ink}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale">
   <Window.Resources>
     <Style TargetType="Button">
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MenuInk}"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="MinHeight" Value="40"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Grid>
-              <Border CornerRadius="9" Background="{TemplateBinding Background}"/>
-              <Border x:Name="Tint" CornerRadius="9" Background="{DynamicResource Over}" Opacity="0"/>
+              <Border CornerRadius="9" Background="{TemplateBinding Background}"
+                      BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"/>
+              <Border x:Name="Tint" CornerRadius="9" Background="{DynamicResource Ink}" Opacity="0"/>
               <Border x:Name="FocusRing" CornerRadius="9" BorderThickness="1.5" BorderBrush="Transparent">
                 <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
                                   HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
               </Border>
             </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.09"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.18"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.07"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.14"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource Focus}"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.62"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
             </ControlTemplate.Triggers>
@@ -35,193 +37,205 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="Glyph" TargetType="Path">
-      <Setter Property="Stroke" Value="{DynamicResource Muted}"/>
-      <Setter Property="StrokeThickness" Value="1.55"/>
+    <Style x:Key="Action" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+    </Style>
+    <Style TargetType="Path">
+      <Setter Property="Stroke" Value="{DynamicResource Quiet}"/>
+      <Setter Property="StrokeThickness" Value="1.45"/>
       <Setter Property="StrokeStartLineCap" Value="Round"/>
       <Setter Property="StrokeEndLineCap" Value="Round"/>
       <Setter Property="StrokeLineJoin" Value="Round"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="HorizontalAlignment" Value="Left"/>
       <Setter Property="Stretch" Value="Uniform"/>
-      <Setter Property="Width" Value="17"/>
-      <Setter Property="Height" Value="17"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Width" Value="16"/>
+      <Setter Property="Height" Value="16"/>
     </Style>
     <Style x:Key="Row" TargetType="TextBlock">
-      <Setter Property="Margin" Value="30,0,0,0"/>
+      <Setter Property="Margin" Value="29,0,0,0"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
   </Window.Resources>
-  <Border x:Name="Surface" Width="356" Background="{DynamicResource SurfaceColor}" BorderBrush="{DynamicResource Edge}"
-          BorderThickness="1" CornerRadius="18" Margin="12" Padding="13,13,13,10">
-    <Border.Effect><DropShadowEffect Color="#121B2D" BlurRadius="19" ShadowDepth="3" Opacity="0.22"/></Border.Effect>
+  <Border x:Name="Surface" Width="356" Margin="12" CornerRadius="16" Padding="13,13,13,9" Background="{DynamicResource Surface}"
+          BorderBrush="{DynamicResource Edge}" BorderThickness="1">
+    <Border.Effect><DropShadowEffect Color="#111925" BlurRadius="17" ShadowDepth="3" Direction="270" Opacity=".15"/></Border.Effect>
     <StackPanel>
-      <Grid Margin="5,2,5,13" Height="32">
+      <Grid Height="30" Margin="6,0,7,13">
         <StackPanel Orientation="Horizontal">
-          <Image x:Name="Brand" Width="30" Height="30" RenderOptions.BitmapScalingMode="HighQuality"/>
-          <TextBlock Text="Basalt" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="SemiBold"
-                     FontSize="19" Margin="9,0,0,1" VerticalAlignment="Center"/>
-          <TextBlock Text="本地模型" Foreground="{DynamicResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="8,3,0,0"/>
+          <Viewbox Width="25" Height="25">
+            <Canvas Width="54" Height="54" SnapsToDevicePixels="False" UseLayoutRounding="False">
+              <Polygon Points="17.60,0.65 26.56,5.82 26.56,16.17 17.60,21.35 8.64,16.18 8.64,5.82" Fill="#909CA7"/>
+              <Polygon Points="36.40,0.65 45.36,5.82 45.36,16.17 36.40,21.35 27.44,16.18 27.44,5.82" Fill="#74818D"/>
+              <Polygon Points="8.40,16.65 17.36,21.82 17.36,32.17 8.40,37.35 -0.56,32.18 -0.56,21.82" Fill="#687785"/>
+              <Polygon Points="45.60,16.65 54.56,21.82 54.56,32.17 45.60,37.35 36.64,32.18 36.64,21.82" Fill="#7C8B96"/>
+              <Polygon Points="17.60,32.65 26.56,37.83 26.56,48.17 17.60,53.35 8.64,48.18 8.64,37.83" Fill="#7D8A96"/>
+              <Polygon Points="36.40,32.65 45.36,37.83 45.36,48.17 36.40,53.35 27.44,48.18 27.44,37.83" Fill="#5E6C77"/>
+              <Polygon Points="27.00,16.65 35.96,21.82 35.96,32.17 27.00,37.35 18.04,32.18 18.04,21.82" Fill="#FF7C32"/>
+            </Canvas>
+          </Viewbox>
+          <TextBlock Text="Basalt" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="18" FontWeight="SemiBold" Margin="8,0,0,1" VerticalAlignment="Center"/>
+          <TextBlock Text="本地模型" FontSize="11.5" Foreground="{DynamicResource Quiet}" Margin="8,3,0,0" VerticalAlignment="Center"/>
         </StackPanel>
-        <Border x:Name="Badge" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="9,4" CornerRadius="13">
-          <StackPanel Orientation="Horizontal">
-            <Ellipse x:Name="Dot" Height="7" Width="7" Margin="0,0,6,0"/>
-            <TextBlock x:Name="Status" FontSize="12" FontWeight="SemiBold"/>
-          </StackPanel>
-        </Border>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Ellipse x:Name="Dot" Width="6" Height="6" Fill="{DynamicResource Amber}" Margin="0,0,7,0"/>
+          <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" FontSize="12"/>
+        </StackPanel>
       </Grid>
-      <Border x:Name="Hero" CornerRadius="13">
-        <Border.Background>
-          <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.8">
-            <GradientStop Color="#132338" Offset="0"/>
-            <GradientStop Color="#15394A" Offset="0.64"/>
-            <GradientStop Color="#135556" Offset="1"/>
-          </LinearGradientBrush>
-        </Border.Background>
-        <Grid>
-          <!-- 右上等高线以矢量绘制，避免拉伸位图或遮住模型名。 -->
-          <Canvas x:Name="Contours" Width="136" Height="73" HorizontalAlignment="Right"
-                  VerticalAlignment="Top" Margin="0,1,1,0" Opacity="0.36" IsHitTestVisible="False" ClipToBounds="True">
-            <Canvas.OpacityMask>
-              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                <GradientStop Offset="0" Color="#00FFFFFF"/>
-                <GradientStop Offset="0.66" Color="#E0FFFFFF"/>
-                <GradientStop Offset="1" Color="#55FFFFFF"/>
-              </LinearGradientBrush>
-            </Canvas.OpacityMask>
-          </Canvas>
-          <StackPanel Margin="16,13,16,16">
+      <Grid MinHeight="254">
+        <StackPanel x:Name="Home">
+          <Border x:Name="Card" Height="125" Margin="0,0,0,9" CornerRadius="12" Padding="15,13" BorderBrush="{DynamicResource CardEdge}" BorderThickness="1">
             <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock x:Name="Model" FontFamily="Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI"
-                         VerticalAlignment="Center" FontWeight="SemiBold" FontSize="20" Foreground="White"
-                         TextTrimming="CharacterEllipsis"/>
-              <Button x:Name="ModelMenu" Grid.ColumnSpan="2" Padding="0" MinHeight="27" Visibility="Collapsed">
-                <Border Background="#294DCDB6" CornerRadius="8" Padding="9,4" HorizontalAlignment="Right">
-                  <StackPanel Orientation="Horizontal">
-                    <TextBlock x:Name="ModelMenuLabel" Foreground="#D7FFF6" FontWeight="SemiBold" FontSize="12"/>
-                    <Path x:Name="ModelArrow" Style="{StaticResource Glyph}" Stroke="#BCF2E6" Width="10" Height="8"
-                          Margin="7,1,0,0" Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="50"/><RowDefinition Height="*"/><RowDefinition Height="21"/><RowDefinition Height="10"/></Grid.RowDefinitions>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,7,0">
+                    <Button x:Name="ModelMenu" MinHeight="29" Padding="0" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Left"
+                            VerticalAlignment="Center" HorizontalAlignment="Left" ToolTipService.ShowOnDisabled="True">
+                      <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                          <Grid>
+                            <Border x:Name="Box" CornerRadius="5" Margin="-4,0" BorderThickness="1.5" BorderBrush="Transparent" Background="Transparent"/>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                          </Grid>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#188DABB5"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Focus}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Background" Value="Transparent"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Button.Template>
+                      <DockPanel Height="29" LastChildFill="True">
+                        <Path x:Name="ModelArrow" DockPanel.Dock="Right" Data="M1,1 L6,6 L1,11" Width="7" Height="11" Stroke="{DynamicResource CardMuted}" StrokeThickness="1.6" Margin="9,2,3,0"/>
+                        <TextBlock x:Name="ModelMenuLabel" DockPanel.Dock="Right" Margin="8,1,0,0" FontSize="12"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Link}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Model" FontSize="16.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}"/>
+                      </DockPanel>
+                    </Button>
+                    <TextBlock x:Name="Hint" Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}" TextTrimming="CharacterEllipsis"/>
                   </StackPanel>
-                </Border>
-              </Button>
-              <Border Grid.Column="1" Width="76" Visibility="{Binding Visibility,ElementName=ModelMenu}"/>
+                  <Button x:Name="Primary" AutomationProperties.AutomationId="ToggleSharing" Grid.Column="1" Style="{StaticResource Action}" Padding="10,0" Background="{DynamicResource Mint}"
+                          Foreground="{DynamicResource OnMint}" VerticalAlignment="Center" Height="32" MinWidth="72">
+                    <StackPanel Orientation="Horizontal">
+                      <Path x:Name="ActionIcon" Fill="{Binding Foreground,ElementName=Primary}" Stroke="{x:Null}" Width="10" Height="11" Margin="0,0,7,0"/>
+                      <TextBlock x:Name="PrimaryText" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </Button>
+                </Grid>
+                <Grid x:Name="Readings" Grid.Row="2" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="整卡显存" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                    <TextBlock x:Name="Used" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="Capacity" Margin="4,0,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <StackPanel x:Name="Heat" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Path Stroke="{DynamicResource CardMuted}" Width="10" Height="13" StrokeThickness="1.25" Data="M3,9 L3,2 A2,2 0 1 1 7,2 L7,9 A4,4 0 1 1 3,9 M5,6 L5,12"/>
+                    <TextBlock x:Name="Temp" Foreground="{DynamicResource CardMuted}" FontSize="12" Margin="5,0,0,0"/>
+                  </StackPanel>
+                </Grid>
+                <Grid x:Name="Bar" Grid.Row="3" VerticalAlignment="Bottom" Height="4">
+                  <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
+                  <Border x:Name="Meter" Width="0" HorizontalAlignment="Left" Background="{DynamicResource Meter}" CornerRadius="2"/>
+                </Grid>
+              </Grid>
+              <Grid x:Name="Question" Height="32" VerticalAlignment="Bottom" Margin="0,0,0,10" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Path Data="M9,1 A8,8 0 1 0 9.01,1 M9,5 L9,10 M9,13 L9,13.2" Width="14" Height="14" StrokeThickness="1.4" Margin="0,1,6,0" Stroke="{DynamicResource Caution}"/>
+                  <TextBlock x:Name="QuestionText" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Caution}"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Button x:Name="CancelResume" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}" Foreground="{DynamicResource CardInk}" Style="{StaticResource Action}" Margin="0,0,6,0" Padding="7,0" MinWidth="56" MinHeight="30" FontWeight="Normal">取消</Button>
+                  <Button x:Name="ConfirmResume" Style="{StaticResource Action}" Foreground="{DynamicResource CardInk}" Background="Transparent" BorderBrush="{DynamicResource SoftBorder}" Padding="9,0" MinHeight="30" MinWidth="76">仍要恢复</Button>
+                </StackPanel>
+              </Grid>
             </Grid>
-            <TextBlock x:Name="Hint" FontSize="12" Foreground="#D0E2EA" Margin="0,4,0,0"
-                       TextWrapping="Wrap" LineHeight="18" MinHeight="18"/>
-            <Grid Margin="0,14,0,8">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Text="整卡显存" FontSize="12" Foreground="#D0E2EA" VerticalAlignment="Bottom" Margin="0,0,9,1"/>
-                <TextBlock x:Name="Used" FontSize="16" Foreground="#FFFFFF" FontWeight="SemiBold"/>
-                <TextBlock x:Name="Capacity" FontSize="12" Foreground="#C5DFE5" VerticalAlignment="Bottom" Margin="4,0,0,1"/>
-              </StackPanel>
-              <StackPanel x:Name="Heat" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Path Style="{StaticResource Glyph}" Stroke="#CDEAE4" Width="10" Height="13"
-                      Data="M3,9 L3,2 A2,2 0 1 1 7,2 L7,9 A4,4 0 1 1 3,9 M5,6 L5,12"/>
-                <TextBlock x:Name="Temp" FontSize="12" Foreground="#DCF4EF" Margin="5,0,0,0"/>
+          </Border>
+          <Button x:Name="OpenPanel" AutomationProperties.Name="打开 Basalt 管理页面">
+            <Grid>
+              <Path Data="M3,2 H17 Q19,2 19,4 V16 Q19,18 17,18 H3 Q1,18 1,16 V4 Q1,2 3,2 Z M1,7 H19 M5,4.6 H5.2 M8,4.6 H8.2"/>
+              <TextBlock Style="{StaticResource Row}" Text="打开 Basalt 管理页面"/>
+              <Path Width="11" Height="11" HorizontalAlignment="Right"
+                    Margin="0,0,3,0" Data="M1,13 L13,1 M2,1 H13 V12"/>
+            </Grid>
+          </Button>
+          <Button x:Name="IdleMenu" AutomationProperties.Name="空闲自动卸载">
+            <Grid>
+              <Path Data="M10,1 A9,9 0 1 0 10.01,1 Z M10,5 V10 L13.5,12"/>
+              <TextBlock Style="{StaticResource Row}" Text="空闲自动卸载"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <TextBlock x:Name="Interval" FontSize="12.5" Foreground="{DynamicResource Muted}"/>
+                <Path x:Name="Chevron" Width="11" Height="11" Margin="10,0,3,0"
+                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
               </StackPanel>
             </Grid>
-            <Grid Height="6">
-              <Border Background="#42BBDCD9" CornerRadius="3"/>
-              <Border x:Name="Meter" CornerRadius="3" HorizontalAlignment="Left">
-                <Border.Background>
-                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                    <GradientStop Color="#60DECC" Offset="0"/><GradientStop Color="#B7FAE5" Offset="1"/>
-                  </LinearGradientBrush>
-                </Border.Background>
+          </Button>
+          <Border x:Name="Options" Margin="4,1,4,5" Padding="4" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+            <UniformGrid x:Name="Times" Rows="1" Columns="5"/>
+          </Border>
+          <Button x:Name="Autorun" AutomationProperties.Name="登录时自动启动">
+            <Grid>
+              <Path Data="M11,1 L2,12 H9 L8,20 L18,8 H11 Z"/>
+              <TextBlock Style="{StaticResource Row}" Text="登录时自动启动"/>
+              <Border x:Name="Track" HorizontalAlignment="Right" Width="32" Height="18" CornerRadius="10" Padding="3">
+                <Ellipse x:Name="Knob" Fill="White" Width="12" Height="12"/>
               </Border>
             </Grid>
-          </StackPanel>
-        </Grid>
-      </Border>
-      <Border x:Name="ModelOptions" Margin="0,7,0,0" Padding="6,5,6,6" CornerRadius="11"
-              Background="{DynamicResource Inset}" Visibility="Collapsed">
-        <ScrollViewer x:Name="ModelScroll" MaxHeight="110" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled" Focusable="False">
-          <ScrollViewer.Resources>
-            <Style TargetType="ScrollBar">
-              <Setter Property="Width" Value="9"/>
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="ScrollBar">
-                    <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
-                      <Track.DecreaseRepeatButton>
-                        <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
-                      </Track.DecreaseRepeatButton>
-                      <Track.Thumb>
-                        <Thumb>
-                          <Thumb.Template>
-                            <ControlTemplate TargetType="Thumb">
-                              <Border Width="4" Margin="0,3" CornerRadius="2" Background="{DynamicResource Muted}"
-                                      Opacity="0.55"/>
-                            </ControlTemplate>
-                          </Thumb.Template>
-                        </Thumb>
-                      </Track.Thumb>
-                      <Track.IncreaseRepeatButton>
-                        <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
-                      </Track.IncreaseRepeatButton>
-                    </Track>
-                  </ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-          </ScrollViewer.Resources>
-          <StackPanel x:Name="ModelChoices"/>
-        </ScrollViewer>
-      </Border>
-      <Button x:Name="Primary" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
-              FontWeight="SemiBold" MinHeight="44" Margin="0,11,0,7" AutomationProperties.AutomationId="ToggleSharing">
-        <StackPanel HorizontalAlignment="Center" Orientation="Horizontal">
-          <Path x:Name="ActionIcon" Width="14" Height="14" Margin="0,0,9,0" Stretch="Uniform" VerticalAlignment="Center"
-                Fill="{Binding Foreground, ElementName=Primary}"/>
-          <TextBlock x:Name="PrimaryText" VerticalAlignment="Center"/>
+          </Button>
         </StackPanel>
-      </Button>
-      <Border x:Name="NoticeBox" CornerRadius="8" Padding="10,7" Margin="0,0,0,4" Visibility="Collapsed"
+        <Grid x:Name="ModelOptions" Height="254" Visibility="Collapsed" Margin="1,0,1,0">
+          <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid Margin="0,0,5,4">
+            <Button x:Name="BackToHome" Style="{StaticResource Action}" Padding="7,0" Background="Transparent" HorizontalAlignment="Left" AutomationProperties.Name="返回模型概览">
+              <StackPanel Orientation="Horizontal">
+                <Path Width="13" Height="12" Data="M13,6 H1 M6,1 L1,6 L6,11" Stroke="{DynamicResource Ink}" StrokeThickness="1.6" Margin="0,0,9,0"/>
+                <TextBlock Text="切换模型" FontSize="14"/>
+              </StackPanel>
+            </Button>
+            <TextBlock Text="加载成功后设为首选" Foreground="{DynamicResource Quiet}" FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+          </Grid>
+          <Border Grid.Row="1" BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0" Padding="0,5,0,0">
+            <ScrollViewer x:Name="ModelScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <ScrollViewer.Resources>
+                <Style TargetType="ScrollBar">
+                  <Setter Property="Width" Value="9"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+                          <Track.DecreaseRepeatButton><RepeatButton Opacity="0" Focusable="False" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+                          <Track.Thumb>
+                            <Thumb Width="4" MinHeight="18" Margin="3,0,0,0">
+                              <Thumb.Template>
+                                <ControlTemplate TargetType="Thumb"><Border CornerRadius="2" Background="{DynamicResource Quiet}" Opacity=".6"/></ControlTemplate>
+                              </Thumb.Template>
+                            </Thumb>
+                          </Track.Thumb>
+                          <Track.IncreaseRepeatButton><RepeatButton Opacity="0" Focusable="False" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+                        </Track>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+              </ScrollViewer.Resources>
+              <StackPanel x:Name="ModelChoices"/>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </Grid>
+      <Border x:Name="NoticeBox" CornerRadius="8" Padding="10,7" Margin="0,5,0,2" Visibility="Collapsed"
               Background="{DynamicResource NoticeColor}">
         <TextBlock x:Name="Notice" FontSize="12" Foreground="{DynamicResource NoticeText}" TextWrapping="Wrap"/>
       </Border>
-      <Button x:Name="OpenPanel" AutomationProperties.Name="打开 Basalt 管理页面">
-        <Grid>
-          <Path Style="{StaticResource Glyph}" Data="M3,2 H17 Q19,2 19,4 V16 Q19,18 17,18 H3 Q1,18 1,16 V4 Q1,2 3,2 Z M1,7 H19 M5,4.6 H5.2 M8,4.6 H8.2"/>
-          <TextBlock Style="{StaticResource Row}" Text="打开 Basalt 管理页面"/>
-          <Path Style="{StaticResource Glyph}" Width="11" Height="11" HorizontalAlignment="Right"
-                Margin="0,0,3,0" Data="M1,13 L13,1 M2,1 H13 V12"/>
-        </Grid>
-      </Button>
-      <Button x:Name="IdleMenu" AutomationProperties.Name="空闲自动卸载">
-        <Grid>
-          <Path Style="{StaticResource Glyph}" Data="M10,1 A9,9 0 1 0 10.01,1 Z M10,5 V10 L13.5,12"/>
-          <TextBlock Style="{StaticResource Row}" Text="空闲自动卸载"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <TextBlock x:Name="Interval" FontSize="13" Foreground="{DynamicResource Muted}"/>
-            <Path x:Name="Chevron" Style="{StaticResource Glyph}" Width="11" Height="11" Margin="10,0,3,0"
-                  Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
-          </StackPanel>
-        </Grid>
-      </Button>
-      <Border x:Name="Options" Margin="4,1,4,5" Padding="4" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
-        <UniformGrid x:Name="Times" Rows="1" Columns="5"/>
-      </Border>
-      <Button x:Name="Autorun" AutomationProperties.Name="登录时自动启动">
-        <Grid>
-          <Path Style="{StaticResource Glyph}" Data="M11,1 L2,12 H9 L8,20 L18,8 H11 Z"/>
-          <TextBlock Style="{StaticResource Row}" Text="登录时自动启动"/>
-          <Border x:Name="Track" HorizontalAlignment="Right" Width="34" Height="19" CornerRadius="10" Padding="3">
-            <Ellipse x:Name="Knob" Fill="White" Width="13" Height="13"/>
-          </Border>
-        </Grid>
-      </Button>
-      <Border Background="{DynamicResource Edge}" Height="1" Margin="6,5,6,6"/>
+      <Border Background="{DynamicResource Divider}" Height="1" Margin="8,7,8,5"/>
       <Grid Margin="9,0,0,0">
-        <TextBlock Text="Basalt Tray   1.1.0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FontSize="11"/>
-        <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="32" Foreground="{DynamicResource Muted}">
+        <TextBlock Text="Basalt Tray   1.1.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11"/>
+        <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="31" Foreground="{DynamicResource Muted}">
           <StackPanel Orientation="Horizontal">
-            <Path Style="{StaticResource Glyph}" Width="13" Height="13"
+            <Path Width="13" Height="13"
                   Data="M8,2 V0 H1 V16 H8 V14 M5,8 H16 M12,4 L16,8 L12,12"/>
             <TextBlock x:Name="QuitText" Text="退出托盘" FontSize="12" Margin="7,0,0,0"/>
           </StackPanel>

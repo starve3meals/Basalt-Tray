@@ -241,6 +241,14 @@ namespace BasaltTray
             return Convert.ToInt64(Value(d,key), Inv);
         }
 
+        // 缺少 used_mib 不代表整卡空闲。无效的遥测只影响展示和恢复提醒。
+        private static double Reading(Dictionary<string,object> gpu, string key)
+        {
+            double value;
+            return Double.TryParse(Convert.ToString(Value(gpu,key), Inv), NumberStyles.Float, Inv, out value)
+                && !Double.IsInfinity(value) ? value : Double.NaN;
+        }
+
         private static ModelOption ParseModel(object raw)
         {
             var row = raw as Dictionary<string,object>;
@@ -281,8 +289,8 @@ namespace BasaltTray
                 Loading = Flag(info,"loading") || Flag(info,"swap"),
                 Held = Flag(info,"external_sleep") || Flag(info,"asleep"),
                 Last = Number(activity,"last_request_at"), Requests = Number(activity,"requests"),
-                Used = Convert.ToDouble(Value(gpu,"used_mib"), Inv), Total = Convert.ToDouble(Value(gpu,"total_mib"), Inv),
-                Temperature = Convert.ToDouble(Value(gpu,"temp_c"), Inv)
+                Used = Reading(gpu,"used_mib"), Total = Reading(gpu,"total_mib"),
+                Temperature = Reading(gpu,"temp_c")
             };
             if (info.ContainsKey("models"))
             {
