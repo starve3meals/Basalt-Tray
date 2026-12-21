@@ -14,11 +14,11 @@ namespace BasaltTray
             internal readonly LocalStore Store;
             internal long Time = 1100;
             internal Controller Engine;
-            internal bool Occupied, Refuse, FailPause, Stuck, TakeOver;
+            internal bool Occupied, Refuse, FailPause, Stuck, TakeOver, DropNextRead;
             internal int Pauses, Starts, Resumes, Unloads, Locks, Delays;
             internal long? Used = 22000;
             private bool held;
-            internal Action OnLock;
+            internal Action OnLock, DuringCounters, DuringPause;
             internal Rig()
             {
                 Store = new LocalStore(Drive);
@@ -46,11 +46,16 @@ namespace BasaltTray
             }
             public Snapshot Read()
             {
+                if (DropNextRead) { DropNextRead=false; throw new IOException("回执后的查询中断"); }
                 return new Snapshot {Instance=Data.Instance,Model=Data.Model,Started=Data.Started,
                     Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,InFlight=Data.InFlight,
                     Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests};
             }
-            public long? Dedicated(Snapshot s) { return Used; }
+            public long? Dedicated(Snapshot s)
+            {
+                if (DuringCounters!=null) { var f=DuringCounters;DuringCounters=null;f(); }
+                return Used;
+            }
             public void Start()
             {
                 RequireLock(null); Starts++;
@@ -64,9 +69,10 @@ namespace BasaltTray
             public string Pause(Snapshot s)
             {
                 RequireLock(s); Pauses++;
+                if (DuringPause!=null) { var f=DuringPause;DuringPause=null;f(); }
                 Data.Paused=true;
                 if (FailPause) throw new IOException("故障演练");
-                if (s.Busy || Stuck) return "busy";
+                if (Data.Busy || Stuck) return "busy";
                 Data.Loaded=false;
                 Used=0;
                 if (TakeOver) Data.Instance="server-B";
@@ -140,6 +146,20 @@ namespace BasaltTray
             r=new Rig();r.Data.Paused=true;
             Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.None,"外部暂停无法托盘恢复");
 
+            foreach(bool duringCounters in new[]{true,false})
+            {
+                r=new Rig();
+                Action incoming=()=>{ r.Data.Busy=true; r.Data.InFlight=1; r.Data.Requests++; r.Data.Last=r.Time; };
+                if(duringCounters) r.DuringCounters=incoming; else r.DuringPause=incoming;
+                Check(r.Run(r.Look()).Mode==Mode.Draining && r.Store.Owner.Admitted==1,
+                    "读取显存或暂停途中到达的请求归入已接收任务");
+                r.Time+=10;r.Data.Busy=false;r.Data.InFlight=0;r.Data.Last=r.Time;
+                Check(r.Run().Mode==Mode.Draining && r.Pauses==2,"竞态请求结束后卸载");
+                r.Time+=3;
+                Check(r.Run().Mode==Mode.Paused && r.Run(r.Look()).Mode==Mode.Ready,"竞态请求可正常手动恢复");
+            }
+            r=new Rig();r.DuringCounters=()=>r.Data.Paused=true;
+            Check(r.Run(r.Look()).Mode==Mode.External && r.Pauses==0,"计量期间外部暂停不覆盖");
             r=new Rig();r.Data.Busy=true;r.Data.InFlight=1;
             Check(r.Run(r.Look()).Mode==Mode.Draining && r.Pauses==1,"先停新请求");
             r.Time+=500;
@@ -177,6 +197,10 @@ namespace BasaltTray
             r=new Rig();r.Data.Busy=true;r.Data.InFlight=2;r.Run(r.Look());
             r.Data.Busy=false;r.Data.InFlight=0;r.Time+=10;r.Data.Requests++;
             Check(r.Run().Mode==Mode.Draining && r.Pauses==2,"已有排队请求完成后仍能释放");
+            r=new Rig();r.DuringPause=()=>r.DropNextRead=true;
+            Reject<IOException>(()=>r.Run(r.Look()),"明确收到暂停响应后的查询中断");
+            r.Time+=5;r.Restart();
+            Check(r.Run().Action==ActionKind.Resume && r.Resumes==0,"回执可核对时允许手动恢复");
             r=new Rig();r.TakeOver=true;
             Check(r.Run(r.Look()).Mode==Mode.External && r.Store.Owner==null,"确认前已换实例");
             r=new Rig();r.FailPause=true;

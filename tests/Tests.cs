@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Diagnostics;
 using System.Text;
 using System.Windows.Interop;
 using System.Web.Script.Serialization;
@@ -71,14 +72,55 @@ namespace BasaltTray
             Check(!first.Exists,"仅移除本项");
         }
 
-        [STAThread]
-        private static int Main()
+        // 缩短超时时间并使用本测试自身作双层启动树，无须在本机启动第二个真实推理服务。
+        private static void StartupTimeout()
         {
+            Process parent=null,descendant=null;
+            string file=Path.Combine(Drive,"slow.pid");
+            try
+            {
+                string current=System.Reflection.Assembly.GetExecutingAssembly().Location;
+                Reject<TimeoutException>(()=>Launch.UntilReady(current,"--slow-parent",Drive,id=>{
+                    if (parent==null) parent=Process.GetProcessById((int)id);
+                    if (descendant==null && File.Exists(file))
+                        descendant=Process.GetProcessById(Int32.Parse(File.ReadAllText(file)));
+                    return false;
+                },2400),"未就绪启动树超时");
+                Check(parent!=null && parent.WaitForExit(3000),"超时后本次启动器已退出");
+                Check(descendant!=null && descendant.WaitForExit(3000),"超时后子进程不能迟到监听");
+            }
+            finally
+            {
+                if(parent!=null) parent.Dispose();
+                if(descendant!=null) descendant.Dispose();
+                if(File.Exists(file))File.Delete(file);
+            }
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length==1 && args[0]=="--slow-child") { System.Threading.Thread.Sleep(12000); return 0; }
+            if (args.Length==1 && args[0]=="--slow-parent")
+            {
+                var options=new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--slow-child")
+                    { UseShellExecute=false,CreateNoWindow=true };
+                using (var child=Process.Start(options))
+                {
+                    string dest=Path.Combine(Environment.CurrentDirectory,"slow.pid");
+                    string temp=dest+"."+Guid.NewGuid().ToString("N");
+                    File.WriteAllText(temp,child.Id.ToString());
+                    File.Move(temp,dest);
+                    child.WaitForExit(11000);
+                }
+                return 0;
+            }
             Console.OutputEncoding=new UTF8Encoding(false);
             try
             {
                 Directory.CreateDirectory(Drive);
                 System.Windows.Media.RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
+                StartupTimeout();
                 Scenarios();
                 Protocol();
                 Links();

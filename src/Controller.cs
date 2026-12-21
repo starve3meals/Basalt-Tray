@@ -385,16 +385,40 @@ namespace BasaltTray
                     store.VerifyWritable();
                     long? before = fresh.Loaded ? api.Dedicated(fresh) : null;
                     if (owner != null && owner.Before > before.GetValueOrDefault()) before = owner.Before;
+                    // 显存枚举可能跨过一次请求或外部控制切换，不能沿用枚举前的快照。
+                    Snapshot latest = api.Read();
+                    if (guard.Reserved) return Shared(latest);
+                    if (!latest.Online || latest.Instance != fresh.Instance || latest.Model != fresh.Model ||
+                        latest.Paused != fresh.Paused || latest.Held || latest.Starting)
+                        return State(latest, now, Reconcile(latest,now));
+                    if (latest.Paused)
+                    {
+                        owner = Reconcile(latest,now);
+                        if (owner == null || !owner.Pending || latest.Active || !latest.Loaded)
+                            return State(latest,now,owner);
+                    }
                     nextAttempt = now + 3;
-                    string result = api.Pause(fresh);
+                    string result = api.Pause(latest);
                     if (result != "unloaded" && result != "not loaded" && result != "busy")
                         throw new InvalidDataException("未能确认暂停");
-                    store.Owner = new Claim {
-                        Instance = fresh.Instance, Since = release ? owner.Since : now, Pending = result == "busy",
-                        Model = fresh.Model, Run = run, Requests = fresh.Requests, Last = fresh.Last,
-                        Admitted = fresh.InFlight, Attempts = release ? owner.Attempts + 1 : 1,
-                        Before = before, CheckAt = result == "busy" ? 0 : seconds() + (fresh.Loaded ? 2 : 0)
+                    // 已收到明确的暂停响应。先保留严格匹配的回执，避免后续状态请求中断时丢失本次暂停。
+                    var receipt = new Claim {
+                        Instance = latest.Instance, Since = release ? owner.Since : now, Pending = result == "busy",
+                        Model = latest.Model, Run = run, Requests = latest.Requests, Last = latest.Last,
+                        Admitted = latest.InFlight, Attempts = release ? owner.Attempts + 1 : 1,
+                        Before = before, CheckAt = result == "busy" ? 0 : seconds() + (latest.Loaded ? 2 : 0)
                     };
+                    store.Owner = receipt;
+                    // 只有停止接单后才知道最终入队情况。仅在原进程的同一持锁操作内核准一次，
+                    // 不因托盘重开或显存刷新而覆盖已确认的活动基线。
+                    if (receipt.Pending || latest.Active)
+                    {
+                        var ack = api.Read();
+                        if (!ack.Paused || ack.Held || ack.Instance != latest.Instance || ack.Model != latest.Model)
+                            return State(ack,now,Reconcile(ack,now));
+                        receipt.Requests = ack.Requests; receipt.Last = ack.Last; receipt.Admitted = ack.InFlight;
+                        store.Owner = receipt;
+                    }
                 }
                 else if (idle)
                 {

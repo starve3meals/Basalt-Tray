@@ -90,7 +90,9 @@ namespace BasaltTray
             finally { LocalFree(argv); }
         }
 
-        private static bool HasLauncher(Process server)
+        internal uint Launcher { get; private set; }
+
+        private bool HasLauncher(Process server)
         {
             int id = server.Id;
             long born = server.StartTime.ToUniversalTime().Ticks;
@@ -101,14 +103,14 @@ namespace BasaltTray
                     long time = p.StartTime.ToUniversalTime().Ticks;
                     if (time > born || p.SessionId != EnvironmentSession) return false;
                     bool direct = String.Equals(p.MainModule.FileName, Paths.Engine, StringComparison.OrdinalIgnoreCase);
-                    if (direct && depth != 0) return true;
+                    if (direct && depth != 0) { Launcher = (uint)p.Id; return true; }
                     if (!direct && !String.Equals(p.ProcessName, "python", StringComparison.OrdinalIgnoreCase) &&
                         !String.Equals(p.ProcessName, "pythonw", StringComparison.OrdinalIgnoreCase)) return false;
                     using (var data = new ManagementObject("Win32_Process.Handle='" + p.Id + "'"))
                     {
                         data.Get();
                         if (depth == 0 && !Matches(Convert.ToString(data["CommandLine"]),direct)) return false;
-                        if (direct) return true;
+                        if (direct) { Launcher = (uint)p.Id; return true; }
                         id = Convert.ToInt32(data["ParentProcessId"]);
                     }
                     born = time;
@@ -359,16 +361,8 @@ namespace BasaltTray
                 Flag(server,"open") || Flag(server,"web-port") || Flag(server,"web-host"))
                 throw new InvalidDataException("监听或网页配置已变更");
             if (Read().Online) return;
-            var psi = new ProcessStartInfo(Paths.Engine, "serve --config \"" + Paths.Config + "\" --lazy")
-            {
-                WorkingDirectory = Paths.Root, UseShellExecute = false, CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using (var p = Process.Start(psi))
-            {
-                if (p == null) throw new IOException("启动失败");
-                WaitForBinding(() => Read().Online, p.WaitForExit, 45000);
-            }
+            Launch.UntilReady(Paths.Engine,"serve --config \"" + Paths.Config + "\" --lazy",Paths.Root,
+                id => Read().Online && peer.Launcher == id,45000);
         }
     }
 }
