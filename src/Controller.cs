@@ -505,50 +505,57 @@ namespace BasaltTray
             }
         }
 
-        // 停服前统一在控制器锁内排空显存：若恰逢新请求进入则优先唤醒恢复运行；若唤醒亦中断则持久化本机暂停凭据，杜绝沦为无主外部暂停。
+        // 停服前统一在控制器锁内排空显存：仅对本次停服新发起的暂停在遇忙时执行唤醒回滚或凭据兜底，绝不越权唤醒或认领既有外部暂停。
         private Snapshot DrainBeforeStop(Snapshot fresh)
         {
             if (fresh.Paused && !fresh.Loaded && !fresh.Busy && !fresh.Loading && !fresh.Held) return fresh;
+            bool wasUnpaused = !fresh.Paused && !fresh.Held;
             store.VerifyWritable();
             string res = api.Pause(fresh);
             if (res == "unloaded" || res == "not loaded")
             {
                 var paused = Recheck(fresh);
                 if (!paused.Online) return paused;
-                if (paused.Instance != fresh.Instance || !paused.Paused || paused.Held || paused.Active || paused.Loaded)
+                if (paused.Instance != fresh.Instance || !paused.Paused || paused.Loaded ||
+                    paused.Busy || paused.Loading || paused.Starting || (!fresh.Held && paused.Held))
                     throw new InvalidOperationException("停服排空期间服务状态发生变化，已取消停止");
                 return paused;
             }
-            try
-            {
-                api.Resume(fresh);
-            }
-            catch (Exception)
+            if (wasUnpaused)
             {
                 try
                 {
-                    var fallback = Recheck(fresh);
-                    if (fallback.Online && fallback.Instance == fresh.Instance && fallback.Paused && !fallback.Held)
-                    {
-                        store.Owner = new Claim {
-                            Instance = fallback.Instance,
-                            Since = seconds(),
-                            Pending = res == "busy" || fallback.Active || fallback.Loaded,
-                            Model = fallback.Model,
-                            Run = run,
-                            Requests = fallback.Requests,
-                            Last = fallback.Last,
-                            Admitted = fallback.InFlight,
-                            Attempts = 1,
-                            CheckAt = 0
-                        };
-                    }
+                    api.Resume(fresh);
                 }
-                catch (Exception) { }
-                throw;
+                catch (Exception)
+                {
+                    try
+                    {
+                        var fallback = Recheck(fresh);
+                        if (fallback.Online && fallback.Instance == fresh.Instance && fallback.Paused && !fallback.Held)
+                        {
+                            store.Owner = new Claim {
+                                Instance = fallback.Instance,
+                                Since = seconds(),
+                                Pending = res == "busy" || fallback.Active || fallback.Loaded,
+                                Model = fallback.Model,
+                                Run = run,
+                                Requests = fallback.Requests,
+                                Last = fallback.Last,
+                                Admitted = fallback.InFlight,
+                                Attempts = 1,
+                                CheckAt = 0
+                            };
+                        }
+                    }
+                    catch (Exception) { }
+                    throw;
+                }
             }
             if (res == "busy")
-                throw new InvalidOperationException("刚刚有新推理请求进入，已保持服务继续运行，请稍后重试");
+                throw new InvalidOperationException(wasUnpaused
+                    ? "刚刚有新推理请求进入，已保持服务继续运行，请稍后重试"
+                    : "外部暂停的服务仍有任务未排空，已取消停止");
             throw new InvalidDataException("停止服务前未能确认显存卸载状态");
         }
 

@@ -312,6 +312,21 @@ namespace BasaltTray
                 "唤醒失败仍保留本托盘 Pending 暂停归属，绝不沦为无法恢复的 External");
             r.FailResume = false; r.Data.Busy = false; r.Data.InFlight = 0; r.Data.Paused = false; r.Store.Owner = null;
 
+            // 验证外部休眠（Held）与外部带权重暂停（Paused && Loaded）下的停服排空边界
+            int pausesBeforeHeld = r.Pauses, resumesBeforeHeld = r.Resumes;
+            r.Data.Held = true; r.Data.Loaded = true;
+            Check(r.Look().Mode == Mode.External && r.Look().CanManageService, "外部休眠无交接锁时允许停止或重启");
+            var heldStopped = r.Run(r.Look().WithAction(ActionKind.Stop));
+            Check(heldStopped.Mode == Mode.Offline && r.Pauses == pausesBeforeHeld + 1 &&
+                r.Resumes == resumesBeforeHeld && r.Stops == 1, "外部休眠停服正常排空一次且不误抛异常");
+            r.Data.Instance = "server-A"; r.Data.Held = false; r.Data.Paused = true; r.Data.Loaded = true;
+            r.Stuck = true; r.Stops = 0;
+            Reject<InvalidOperationException>(() => r.Run(r.Look().WithAction(ActionKind.Stop)),
+                "外部带权重暂停排空遇忙时中止停止");
+            Check(r.Resumes == resumesBeforeHeld && r.Store.Owner == null && r.Stops == 0 && r.Data.Paused,
+                "外部暂停排空失败绝不越权发送 Resume 唤醒，亦不伪造本机暂停凭据");
+            r.Stuck = false; r.Data.Paused = false;
+
             // 测试忙碌、交接与防降级拦截
             r.Data.Busy = true;
             string deferred;
