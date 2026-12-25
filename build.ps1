@@ -1,4 +1,4 @@
-# 在 Windows x64 自带的 .NET Framework 上构建，不下载依赖。
+﻿# 在 Windows x64 自带的 .NET Framework 上构建，不下载依赖。
 [CmdletBinding()]
 param([switch]$Test,[switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
@@ -10,6 +10,7 @@ $bin = Join-Path $PSScriptRoot 'bin'
 $obj = Join-Path $PSScriptRoot 'obj'
 if (!(Test-Path -LiteralPath $compiler)) { throw 'Missing Windows .NET Framework x64 compiler.' }
 $refs = @('/r:System.Management.dll','/r:System.Web.Extensions.dll','/r:System.Core.dll',
+          '/r:System.Numerics.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',
           '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:Microsoft.CSharp.dll',
           "/r:$framework\WPF\PresentationCore.dll","/r:$framework\WPF\PresentationFramework.dll",
           "/r:$framework\WPF\WindowsBase.dll",'/r:System.Xaml.dll')

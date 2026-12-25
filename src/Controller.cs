@@ -12,6 +12,7 @@ namespace BasaltTray
     {
         internal const string Root = @"D:\Basalt";
         internal const string Engine = Root + @"\bin\basalt.exe";
+        internal const string VisionEngine = Root + @"\bin\basalt-vision.exe";
         internal const string Config = Root + @"\basalt_config.json";
         internal const string BaseUrl = "http://127.0.0.1:17891/";
         internal const int Port = 17891;
@@ -26,13 +27,17 @@ namespace BasaltTray
         Offline, Starting, Cold, Ready, Busy, Draining, Paused, Handoff, External, Fault
     }
 
-    internal enum ActionKind { None, Start, Pause, Resume, Finish, SelectModel }
+    internal enum ActionKind
+    {
+        None, Start, Pause, Resume, Finish, SelectModel, Stop, Restart, ApplyUpdate
+    }
+
     internal enum ResumeRisk { None, LowMemory, UnknownMemory, UnknownRelease }
 
     // 数据来自同一次 /v1/status。显存按整卡 MiB 显示，不能当作本程序可回收量。
     internal sealed partial class Snapshot
     {
-        internal string Instance = "", Model = "";
+        internal string Instance = "", Model = "", EngineVersion = "", VisionWarning = "";
         internal bool Loaded, Paused, Busy, Loading, Held, Starting;
         internal long Last, Started, Requests, InFlight;
         internal double Used = Double.NaN, Total, Temperature;
@@ -71,6 +76,25 @@ namespace BasaltTray
             }
         }
 
+        /// <summary>指示当前视图下托盘是否拥有停止或重启本地服务的控制权（排除忙碌、交接、外部休眠及异常状态）。</summary>
+        internal bool CanManageService
+        {
+            get
+            {
+                return Data.Online && !Data.Active &&
+                    (Mode == Mode.Cold || Mode == Mode.Ready || Mode == Mode.Paused);
+            }
+        }
+
+        /// <summary>指示当前视图下是否允许进入停机升级切换阶段（离线、待命、空闲就绪或本机已暂停均可，排除忙碌、交接与外部暂停）。</summary>
+        internal bool CanApplyUpdate
+        {
+            get
+            {
+                return Mode == Mode.Offline || CanManageService;
+            }
+        }
+
         internal bool SamePause(View other)
         {
             return Action == ActionKind.Resume && other != null && other.Action == ActionKind.Resume &&
@@ -93,6 +117,13 @@ namespace BasaltTray
         {
             return new View(Mode,ActionKind.SelectModel,Data,Detail) { Target=id };
         }
+
+        /// <summary>基于当前已核验快照派生指定维护动作（停止、重启或应用更新）的串行意图。</summary>
+        internal View WithAction(ActionKind nextAction, string target = null)
+        {
+            return new View(Mode, nextAction, Data, Detail) { Receipt = Receipt, Target = target };
+        }
+
         internal View(Mode mode, ActionKind action, Snapshot data, string detail)
         {
             Mode = mode; Action = action; Data = data ?? new Snapshot(); Detail = detail;
@@ -130,6 +161,7 @@ namespace BasaltTray
         private string IdlePath { get { return Path.Combine(directory, "idle-minutes.txt"); } }
 
         internal LocalStore(string path) { directory = path; }
+        internal string DirectoryPath { get { return directory; } }
 
         internal int Minutes
         {
@@ -202,11 +234,13 @@ namespace BasaltTray
     internal interface IService
     {
         Snapshot Read();
+        string InstalledVersion();
         long? Dedicated(Snapshot expected);
         string Pause(Snapshot expected);
         void Resume(Snapshot expected);
         void Unload(Snapshot expected);
         void Load(Snapshot expected, string id);
+        void Stop(Snapshot expected);
         void Start();
     }
 
@@ -277,7 +311,7 @@ namespace BasaltTray
         private readonly Func<long> seconds;
         private readonly string run = Guid.NewGuid().ToString("N");
         private long nextStart, nextAttempt;
-        private string observed = "", observedModel = "";
+        private string observed = "", observedModel = "", knownVersion = "";
         private long loadedSince;
         private bool initialized, wasShared;
 
@@ -286,13 +320,28 @@ namespace BasaltTray
             this.api = api; this.guard = guard; this.store = store; this.seconds = seconds;
         }
 
-        private static View Shared(Snapshot s)
+        private View Shared(Snapshot s)
         {
+            AttachKnownVersion(s);
             return new View(Mode.Handoff, ActionKind.None, s, "ComfyUI 正在接管显卡，等待交接完成");
+        }
+
+        private void AttachKnownVersion(Snapshot s)
+        {
+            if (s == null) return;
+            if (!String.IsNullOrEmpty(s.EngineVersion))
+            {
+                knownVersion = s.EngineVersion;
+                return;
+            }
+            string diskVersion = api.InstalledVersion();
+            if (!String.IsNullOrEmpty(diskVersion)) knownVersion = diskVersion;
+            s.EngineVersion = knownVersion;
         }
 
         private View State(Snapshot s, long now, Claim owner)
         {
+            AttachKnownVersion(s);
             if (!s.Online)
                 return now < nextStart
                     ? new View(Mode.Starting, ActionKind.None, s, "正在启动本地服务…")
@@ -440,6 +489,167 @@ namespace BasaltTray
             }
         }
 
+        private View StopOrRestart(View clicked, Snapshot first, View current)
+        {
+            bool restart = clicked.Action == ActionKind.Restart;
+            if (!current.CanManageService || clicked.Data.Instance != first.Instance)
+                return current;
+            using (var held = guard.TryAcquire())
+            {
+                if (held == null || guard.Reserved) { wasShared = true; return Shared(first); }
+                Snapshot fresh = Recheck(first);
+                if (guard.Reserved) return Shared(fresh);
+                long now = seconds();
+                Claim freshOwner = Reconcile(fresh, now);
+                View freshView = State(fresh, now, freshOwner);
+                if (!freshView.CanManageService || fresh.Instance != first.Instance)
+                    return freshView;
+
+                api.Stop(fresh);
+                store.Owner = null;
+                observed = "";
+                nextStart = 0;
+                if (restart)
+                {
+                    nextStart = seconds() + 45;
+                    try { api.Start(); }
+                    catch { nextStart = 0; throw; }
+                }
+                Snapshot after = api.Read();
+                store.SyncModels(after);
+                long end = seconds();
+                Observe(after, end);
+                if (guard.Reserved) return Shared(after);
+                return State(after, end, Reconcile(after, end));
+            }
+        }
+
+        /// <summary>
+        /// 在同一串行与显卡交接互斥锁内执行阶段二停机升级与自动回滚；若恰逢忙碌或交接则不改动现场并返回延后原因。
+        /// </summary>
+        internal View ApplyStagedUpdate(
+            IUpdateEnv env,
+            string basaltRoot,
+            string configPath,
+            string toVersion,
+            string stagingDir,
+            Dictionary<string, string> stagedHashes,
+            out string deferredReason)
+        {
+            deferredReason = null;
+            long now = seconds();
+            Snapshot first = api.Read();
+            store.SyncModels(first);
+            Observe(first, now);
+            wasShared = guard.Reserved;
+            if (wasShared)
+            {
+                deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                return Shared(first);
+            }
+
+            using (var held = guard.TryAcquire())
+            {
+                if (held == null || guard.Reserved)
+                {
+                    wasShared = true;
+                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                    return Shared(first);
+                }
+                Snapshot fresh = api.Read();
+                store.SyncModels(fresh);
+                now = seconds();
+                Observe(fresh, now);
+                if (guard.Reserved)
+                {
+                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                    return Shared(fresh);
+                }
+                Claim owner = Reconcile(fresh, now);
+                View current = State(fresh, now, owner);
+                if (!current.CanApplyUpdate)
+                {
+                    deferredReason = current.Mode == Mode.External
+                        ? "服务正由外部程序暂停，恢复归属后可应用更新"
+                        : "当前有推理或加载任务进行中，完成后可点击应用更新";
+                    return current;
+                }
+
+                string fromVersion = !String.IsNullOrEmpty(fresh.EngineVersion)
+                    ? fresh.EngineVersion : api.InstalledVersion();
+                bool wasOnline = fresh.Online;
+                bool keepPaused = wasOnline && current.Mode == Mode.Paused && owner != null;
+                if (wasOnline)
+                {
+                    api.Stop(fresh);
+                    store.Owner = null;
+                    observed = "";
+                }
+
+                Action restorePauseIfNeeded = () => {
+                    Snapshot started = api.Read();
+                    if (!started.Online) throw new IOException("启动后未检测到在线服务");
+                    if (keepPaused)
+                    {
+                        string res = api.Pause(started);
+                        if (res != "unloaded" && res != "not loaded" && res != "busy")
+                            throw new InvalidDataException("恢复暂停状态未确认");
+                        Snapshot pausedAck = api.Read();
+                        store.Owner = new Claim {
+                            Instance = pausedAck.Instance,
+                            Since = seconds(),
+                            Pending = res == "busy",
+                            Model = pausedAck.Model,
+                            Run = run,
+                            Requests = pausedAck.Requests,
+                            Last = pausedAck.Last,
+                            Admitted = pausedAck.InFlight,
+                            Attempts = 1,
+                            CheckAt = 0
+                        };
+                    }
+                };
+
+                ReleaseInstaller.ApplyStagedUpgrade(
+                    env,
+                    basaltRoot,
+                    configPath,
+                    store.DirectoryPath,
+                    fromVersion,
+                    toVersion,
+                    stagingDir,
+                    stagedHashes,
+                    () => {
+                        if (!wasOnline) return;
+                        nextStart = seconds() + 45;
+                        try { api.Start(); }
+                        finally { nextStart = 0; }
+                        Snapshot verify = api.Read();
+                        if (!verify.Online) throw new IOException("新版 Basalt 启动后未上线");
+                        if (!String.IsNullOrEmpty(verify.EngineVersion) &&
+                            ReleaseInstaller.CompareVersions(verify.EngineVersion, toVersion) != 0)
+                            throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
+                                "）与目标版本（" + toVersion + "）不一致");
+                        if (keepPaused) restorePauseIfNeeded();
+                    },
+                    () => {
+                        if (!wasOnline) return;
+                        nextStart = seconds() + 45;
+                        try { api.Start(); }
+                        finally { nextStart = 0; }
+                        if (keepPaused) restorePauseIfNeeded();
+                    });
+
+                knownVersion = toVersion;
+                Snapshot finalSnap = api.Read();
+                store.SyncModels(finalSnap);
+                long doneAt = seconds();
+                Observe(finalSnap, doneAt);
+                if (guard.Reserved) return Shared(finalSnap);
+                return State(finalSnap, doneAt, Reconcile(finalSnap, doneAt));
+            }
+        }
+
         // 轮询和按钮共用一条串行队列。在实际操作前重新判定状态，拒绝过期的菜单选择。
         internal View Step(View clicked = null, bool login = false, bool passive = false)
         {
@@ -454,6 +664,8 @@ namespace BasaltTray
             if (passive) return v;
             if (clicked!=null && clicked.Action==ActionKind.SelectModel)
                 return SelectModel(clicked,s,v);
+            if (clicked != null && (clicked.Action == ActionKind.Stop || clicked.Action == ActionKind.Restart))
+                return StopOrRestart(clicked, s, v);
             if (clicked != null && (clicked.Action != v.Action || clicked.Data.Instance != s.Instance ||
                 clicked.Data.Model != s.Model))
                 return v;

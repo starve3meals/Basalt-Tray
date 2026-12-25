@@ -85,7 +85,7 @@
           <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" FontSize="12"/>
         </StackPanel>
       </Grid>
-      <Grid MinHeight="254">
+      <Grid MinHeight="334">
         <StackPanel x:Name="Home">
           <Border x:Name="Card" Height="125" Margin="0,0,0,9" CornerRadius="12" Padding="15,13" BorderBrush="{DynamicResource CardEdge}" BorderThickness="1">
             <Grid>
@@ -185,8 +185,56 @@
               </Border>
             </Grid>
           </Button>
+          <Button x:Name="ServiceMenu" AutomationProperties.Name="Basalt 服务管理">
+            <Grid>
+              <Path Data="M3,10 A7,7 0 0 1 15.2,5.3 M16,2 V6 H12 M17,10 A7,7 0 0 1 4.8,14.7 M4,18 V14 H8"/>
+              <TextBlock Style="{StaticResource Row}" Text="Basalt 服务管理"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <TextBlock x:Name="ServiceCaption" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="重启 / 停止"/>
+                <Path x:Name="ServiceChevron" Width="11" Height="11" Margin="10,0,3,0"
+                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              </StackPanel>
+            </Grid>
+          </Button>
+          <Border x:Name="ServiceBox" Margin="4,1,4,5" Padding="5" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+            <UniformGrid Rows="1" Columns="2">
+              <Button x:Name="RestartService" Style="{StaticResource Action}" MinHeight="31" Margin="2,1" FontSize="12"
+                      Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}"
+                      AutomationProperties.Name="重启 Basalt 服务并重读配置">重启服务</Button>
+              <Button x:Name="StopService" Style="{StaticResource Action}" MinHeight="31" Margin="2,1" FontSize="12"
+                      Background="Transparent" BorderBrush="{DynamicResource SoftBorder}"
+                      AutomationProperties.Name="停止 Basalt 服务并退出引擎进程">停止服务</Button>
+            </UniformGrid>
+          </Border>
+          <Button x:Name="UpdateMenu" AutomationProperties.Name="Basalt 版本更新">
+            <Grid>
+              <Path Data="M10,2 V13 M5.5,8.8 L10,13.3 L14.5,8.8 M3,17 H17"/>
+              <TextBlock Style="{StaticResource Row}" Text="Basalt 版本更新"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <TextBlock x:Name="EngineVersionText" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="检查更新"/>
+                <Path x:Name="UpdateChevron" Width="11" Height="11" Margin="10,0,3,0"
+                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              </StackPanel>
+            </Grid>
+          </Button>
+          <Border x:Name="UpdateBox" Margin="4,1,4,5" Padding="10,8" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock x:Name="UpdateSummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+              <Grid x:Name="UpdateProgressRail" Height="4" Margin="0,0,0,7" Visibility="Collapsed">
+                <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
+                <Border x:Name="UpdateProgressBar" Width="0" HorizontalAlignment="Left" Background="{DynamicResource Meter}" CornerRadius="2"/>
+              </Grid>
+              <DockPanel LastChildFill="False">
+                <Button x:Name="UpdatePrimary" Style="{StaticResource Action}" MinHeight="30" Padding="11,0" FontSize="12"
+                        Background="{DynamicResource Mint}" Foreground="{DynamicResource OnMint}">检查更新</Button>
+                <Button x:Name="UpdateSecondary" Style="{StaticResource Action}" MinHeight="30" Padding="10,0" FontSize="12"
+                        Margin="6,0,0,0" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}"
+                        FontWeight="Normal">本地归档…</Button>
+              </DockPanel>
+            </StackPanel>
+          </Border>
         </StackPanel>
-        <Grid x:Name="ModelOptions" Height="254" Visibility="Collapsed" Margin="1,0,1,0">
+        <Grid x:Name="ModelOptions" Height="334" Visibility="Collapsed" Margin="1,0,1,0">
           <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid Margin="0,0,5,4">
             <Button x:Name="BackToHome" Style="{StaticResource Action}" Padding="7,0" Background="Transparent" HorizontalAlignment="Left" AutomationProperties.Name="返回模型概览">
@@ -232,7 +280,7 @@
       </Border>
       <Border Background="{DynamicResource Divider}" Height="1" Margin="8,7,8,5"/>
       <Grid Margin="9,0,0,0">
-        <TextBlock Text="Basalt Tray   1.1.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11"/>
+        <TextBlock x:Name="FooterVersion" Text="Basalt Tray   1.2.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11"/>
         <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="31" Foreground="{DynamicResource Muted}">
           <StackPanel Orientation="Horizontal">
             <Path Width="13" Height="13"

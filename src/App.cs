@@ -1,29 +1,96 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Basalt 本地模型")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyDescription("本机模型状态、延时卸载与显存交接")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接与安全升级")]
 
 namespace BasaltTray
 {
+    /// <summary>
+    /// 标识本地诊断日志中的受控故障类别（不含任何服务器响应原文、路径、凭据或会话数据）。
+    /// </summary>
+    internal enum ErrorCode
+    {
+        StartupFault,
+        StatusPollFault,
+        ServiceControlFault,
+        ModelSwitchFault,
+        IdleTimerSaveFault,
+        AutorunToggleFault,
+        SettingsReadFault,
+        BrowserOpenFault,
+        UpdateApplyFault
+    }
+
+    /// <summary>
+    /// 维护最多 10 条、总字节不超过 2 KiB 的定长环形故障记录，用于排查偶发状态异常而不泄露用户隐私。
+    /// </summary>
+    internal static class ErrorLog
+    {
+        private const int MaxEntries = 10;
+        private const int MaxBytes = 2048;
+        private static readonly object Sync = new object();
+
+        internal static void Record(string homeDir, string stage, ErrorCode code, Exception ex)
+        {
+            try
+            {
+                lock (Sync)
+                {
+                    Directory.CreateDirectory(homeDir);
+                    string file = Path.Combine(homeDir, "last-error.txt");
+                    var lines = new List<string>();
+                    if (File.Exists(file) && new FileInfo(file).Length <= MaxBytes * 2)
+                    {
+                        foreach (string existing in File.ReadAllLines(file, Encoding.UTF8))
+                            if (!String.IsNullOrWhiteSpace(existing)) lines.Add(existing.Trim());
+                    }
+                    string exName = ex == null ? "None" : ex.GetType().Name;
+                    lines.Add(DateTime.Now.ToString("s") + " " + stage + " " + code + " " + exName);
+                    while (lines.Count > MaxEntries) lines.RemoveAt(0);
+                    string joined = String.Join(Environment.NewLine, lines.ToArray());
+                    while (lines.Count > 1 && Encoding.UTF8.GetByteCount(joined) > MaxBytes)
+                    {
+                        lines.RemoveAt(0);
+                        joined = String.Join(Environment.NewLine, lines.ToArray());
+                    }
+                    string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllText(temp, joined, new UTF8Encoding(false));
+                        if (File.Exists(file)) File.Replace(temp, file, null);
+                        else File.Move(temp, file);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     internal sealed class App : Application
     {
         private const string Single = @"Local\BasaltTray_17891_Instance";
         private const string Signal = @"Local\BasaltTray_17891_Show";
         private readonly LocalStore store = new LocalStore(Paths.Home);
+        private readonly IUpdateEnv updateEnv = new SystemUpdateEnv();
+        private readonly UpdateCoordinator updater;
         private readonly Controller control;
         private readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background);
         private readonly EventWaitHandle signal;
+        private RegisteredWaitHandle signalRegistration;
         private readonly bool login, show;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private View current = new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…");
@@ -31,10 +98,10 @@ namespace BasaltTray
         private View failedSelection;
         private Flyout menu;
         private TrayIcon tray;
-        private bool working, exiting;
+        private bool working, exiting, applyQueued;
         private ActionKind acting;
         private string selection;
-        private long due, closedAt = -500, until;
+        private long closedAt = -500, until;
         private string warning;
 
         [STAThread]
@@ -65,22 +132,9 @@ namespace BasaltTray
             }
             catch (Exception ex)
             {
-                Log("启动",ex);
+                ErrorLog.Record(Paths.Home, "启动", ErrorCode.StartupFault, ex);
                 return 1;
             }
-        }
-
-        private static void Log(string stage, Exception ex)
-        {
-            // 只留故障类别，不记录服务器响应、命令行、凭据或聊天内容。
-            try
-            {
-                Directory.CreateDirectory(Paths.Home);
-                string file = Path.Combine(Paths.Home,"last-error.txt");
-                File.WriteAllText(file,DateTime.Now.ToString("s") + " " + stage + " " + ex.GetType().Name);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
 
         private App(EventWaitHandle signal, string flag)
@@ -89,6 +143,9 @@ namespace BasaltTray
             login = flag == "--login"; show = flag == "--show";
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             control = new Controller(new Basalt(), new GpuGuard(), store, () => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            updater = new UpdateCoordinator(updateEnv, Paths.Root, Paths.Home);
+            updater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshUpgradeUi));
+            updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(RequestApplyUpdate));
         }
 
         protected override void OnStartup(StartupEventArgs e)
@@ -97,20 +154,66 @@ namespace BasaltTray
             tray = new TrayIcon(p => Dispatcher.BeginInvoke(new Action(() => {
                 if (clock.ElapsedMilliseconds - closedAt > 180) Open(p);
             })));
-            timer.Interval = TimeSpan.FromMilliseconds(500);
+            // 跨进程唤醒采用事件驱动注册，避免后台 500ms 空转轮询。
+            signalRegistration = ThreadPool.RegisterWaitForSingleObject(signal,
+                (state, timedOut) => {
+                    if (!timedOut && !exiting)
+                        Dispatcher.BeginInvoke(new Action(OpenNearClock));
+                }, null, -1, false);
             timer.Tick += delegate {
-                if (signal.WaitOne(0)) OpenNearClock();
-                if (!working && clock.ElapsedMilliseconds >= due) Begin(null,false);
+                timer.Stop();
+                if (!working && !exiting) Begin(null, false);
             };
-            timer.Start();
             Begin(null,login);
             if (show) OpenNearClock();
         }
 
+        private void ScheduleNextPoll()
+        {
+            if (exiting || working) return;
+            timer.Stop();
+            bool visible = menu != null && menu.Window.IsVisible;
+            bool fast = visible || current.Mode == Mode.Draining || current.Mode == Mode.Starting;
+            int delayMs;
+            if (fast) delayMs = 1400;
+            else if (!current.Data.Online || store.Minutes == 0) delayMs = 12000;
+            else delayMs = 4600;
+            timer.Interval = TimeSpan.FromMilliseconds(delayMs);
+            timer.Start();
+        }
+
         private void OpenNearClock()
         {
-            var area = Forms.Screen.PrimaryScreen.WorkingArea;
-            Open(new System.Drawing.Point(area.Right-16, area.Bottom-1));
+            Open(Brand.TaskbarAnchor());
+        }
+
+        private void RefreshUpgradeUi()
+        {
+            if (exiting || menu == null) return;
+            menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
+        }
+
+        private void RequestApplyUpdate()
+        {
+            if (exiting) return;
+            var snap = updater.Snapshot(current.Data.EngineVersion);
+            if (snap.Phase != UpdatePhase.ReadyToApply || String.IsNullOrEmpty(snap.StagedDir))
+                return;
+            if (!current.CanApplyUpdate)
+            {
+                string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后点击应用" :
+                    current.Mode == Mode.External ? "请从外部恢复归属后点击应用" :
+                    "请在当前任务结束后点击应用";
+                updater.MarkDeferredBusy(reason);
+                return;
+            }
+            var applyIntent = current.WithAction(ActionKind.ApplyUpdate, snap.TargetVersion);
+            acting = ActionKind.ApplyUpdate;
+            selection = snap.TargetVersion;
+            updater.MarkApplying();
+            if (menu != null && menu.Window.IsVisible) Paint();
+            if (working) { applyQueued = true; queued = applyIntent; }
+            else Begin(applyIntent, false);
         }
 
         private void Open(System.Drawing.Point point)
@@ -127,54 +230,62 @@ namespace BasaltTray
                     if (working) queued = action; else Begin(action,false);
                 };
                 menu.SetTimer += minutes => {
-                    try { store.Minutes = minutes; until = 0; due = 0; Settings(); }
-                    catch (Exception ex) { Warn("无法保存空闲时间，请检查本地目录权限。",ex); }
+                    try { store.Minutes = minutes; until = 0; Settings(); ScheduleNextPoll(); }
+                    catch (Exception ex) { Warn("无法保存空闲时间，请检查本地目录权限。", ErrorCode.IdleTimerSaveFault, ex); }
                 };
                 menu.ToggleLogin += delegate {
                     try
                     {
                         if (Shortcut.Login.DisabledByWindows)
                         {
-                            Warn("此启动项已被 Windows 禁用，请在系统启动应用设置中开启。",null);
+                            Warn("此启动项已被 Windows 禁用，请在系统启动应用设置中开启。", ErrorCode.AutorunToggleFault, null);
                             return;
                         }
                         Shortcut.Login.Set(!Shortcut.Login.Exists);
                         until = 0;
                         Settings();
                     }
-                    catch (Exception ex) { Warn("无法更改自启动，请检查启动目录中的同名快捷方式。",ex); }
+                    catch (Exception ex) { Warn("无法更改自启动，请检查启动目录中的同名快捷方式。", ErrorCode.AutorunToggleFault, ex); }
                 };
+                menu.CheckUpdate += () => updater.BeginCheck(current.Data.EngineVersion);
+                menu.StartUpdate += () => updater.BeginPrepare(false);
+                menu.ConfirmUnsignedUpdate += () => updater.BeginPrepare(true);
+                menu.ApplyReadyUpdate += RequestApplyUpdate;
+                menu.CancelUpdate += () => updater.Cancel();
+                menu.SelectLocalUpdate += path => updater.SelectLocalArchive(path, current.Data.EngineVersion);
                 menu.Panel += delegate {
                     if (acting != ActionKind.None) return;
                     panelQueued = true;
                     if (!working) Begin(null,false);
                 };
-                menu.Closed += delegate { panelQueued=false; closedAt = clock.ElapsedMilliseconds; };
+                menu.Closed += delegate { panelQueued=false; closedAt = clock.ElapsedMilliseconds; ScheduleNextPoll(); };
                 menu.Exit += delegate { if (acting == ActionKind.None) Shutdown(); };
             }
+            menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
             Paint();
             Settings();
             menu.Show(point);
-            due = 0;
+            if (!working) Begin(null, false);
         }
 
         private void Settings()
         {
             try { menu.UpdateOptions(store.Minutes,Shortcut.Login.Exists && !Shortcut.Login.DisabledByWindows); }
-            catch (Exception ex) { Warn("无法核对自启动或空闲设置，请检查当前用户权限。",ex); }
+            catch (Exception ex) { Warn("无法核对自启动或空闲设置，请检查当前用户权限。", ErrorCode.SettingsReadFault, ex); }
         }
 
         private void Paint()
         {
+            menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
             menu.Display(current,acting,selection);
             if (clock.ElapsedMilliseconds >= until) failedSelection = null;
             else if (failedSelection != null) menu.ShowSelectionFailure(failedSelection);
             else menu.Note(warning);
         }
 
-        private void Warn(string text, Exception ex)
+        private void Warn(string text, ErrorCode code, Exception ex)
         {
-            if (ex != null) Log("操作",ex);
+            if (ex != null) ErrorLog.Record(Paths.Home, "操作", code, ex);
             failedSelection = null;
             warning = text;
             until = clock.ElapsedMilliseconds + 8500;
@@ -190,35 +301,78 @@ namespace BasaltTray
                 using (Process.Start(new ProcessStartInfo(Paths.BaseUrl) { UseShellExecute = true })) { }
                 menu.Hide();
             }
-            catch (Exception ex) { Warn("浏览器未能打开，请检查默认浏览器。",ex); }
+            catch (Exception ex) { Warn("浏览器未能打开，请检查默认浏览器。", ErrorCode.BrowserOpenFault, ex); }
         }
 
         // 始终只有一次后台调用。轮询期间点击的意图保留，执行前仍需再验实例与归属。
         private void Begin(View click, bool atLogin)
         {
             if (exiting) return;
+            timer.Stop();
             working = true;
             if (atLogin) acting = ActionKind.Start;
+            bool isUpgrade = click != null && click.Action == ActionKind.ApplyUpdate;
+            UpdateStatus upSnap = isUpgrade ? updater.Snapshot(current.Data.EngineVersion) : null;
+            Dictionary<string, string> hashes = isUpgrade ? updater.GetStagedHashes() : null;
+
             Task.Run(() => {
-                try { return control.Step(click,atLogin); }
+                if (isUpgrade)
+                {
+                    if (upSnap == null || String.IsNullOrEmpty(upSnap.StagedDir) || hashes == null)
+                        throw new InvalidOperationException("未找到已验证的升级预备文件");
+                    string deferred;
+                    View res = control.ApplyStagedUpdate(updateEnv, Paths.Root, Paths.Config,
+                        upSnap.TargetVersion, upSnap.StagedDir, hashes, out deferred);
+                    return new StepOutcome { Result = res, DeferredReason = deferred, UpgradedTo = deferred == null ? upSnap.TargetVersion : null };
+                }
+                try
+                {
+                    return new StepOutcome { Result = control.Step(click, atLogin) };
+                }
                 catch (Exception ex)
                 {
-                    Log(click == null ? "状态" : "操作",ex);
-                    return View.Error(click == null ?
-                        "无法确认服务状态，暂不操作，稍后自动重试" :
-                        "操作未确认，正在重新核对服务状态");
+                    ErrorCode code = click == null ? ErrorCode.StatusPollFault :
+                        (click.Action == ActionKind.SelectModel ? ErrorCode.ModelSwitchFault : ErrorCode.ServiceControlFault);
+                    ErrorLog.Record(Paths.Home, click == null ? "状态" : "操作", code, ex);
+                    return new StepOutcome {
+                        Result = View.Error(click == null ?
+                            "无法确认服务状态，暂不操作，稍后自动重试" :
+                            "操作未确认，正在重新核对服务状态")
+                    };
                 }
             }).ContinueWith(done => Dispatcher.BeginInvoke(new Action(() => {
                 if (exiting) return;
                 working = false;
-                current = done.Result;
+                if (done.IsFaulted)
+                {
+                    Exception root = done.Exception != null && done.Exception.InnerException != null
+                        ? done.Exception.InnerException : done.Exception;
+                    ErrorLog.Record(Paths.Home, "升级", ErrorCode.UpdateApplyFault, root);
+                    if (isUpgrade) updater.MarkApplyFailed(root != null ? root.Message : "升级过程未完成");
+                    acting = ActionKind.None;
+                    selection = null;
+                    applyQueued = false;
+                    Begin(null, false);
+                    return;
+                }
+
+                StepOutcome outcome = done.Result;
+                current = outcome.Result;
+                if (isUpgrade)
+                {
+                    applyQueued = false;
+                    if (outcome.DeferredReason != null) updater.MarkDeferredBusy(outcome.DeferredReason);
+                    else if (outcome.UpgradedTo != null) updater.MarkSucceeded(outcome.UpgradedTo);
+                }
+
                 tray.Update(current);
                 if (queued != null)
                 {
                     var next = queued; queued = null; panelQueued = false;
+                    if (!applyQueued && next.Action == ActionKind.ApplyUpdate) updater.MarkApplying();
                     Begin(next,false); return;
                 }
-                string selecting = click == null ? null : click.Target;
+                string selecting = click != null && click.Action == ActionKind.SelectModel ? click.Target : null;
                 if (selecting!=null && (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
                     current.Data.Model!=selecting || !current.Data.Loaded))
                 {
@@ -241,14 +395,27 @@ namespace BasaltTray
                     panelQueued = false;
                     if (visible) OpenPanel();
                 }
-                bool fast = visible || current.Mode == Mode.Draining || current.Mode == Mode.Starting;
-                due = clock.ElapsedMilliseconds + (fast ? 1400 : 4600);
+                ScheduleNextPoll();
             })));
+        }
+
+        private sealed class StepOutcome
+        {
+            internal View Result;
+            internal string DeferredReason;
+            internal string UpgradedTo;
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
-            exiting = true; timer.Stop();
+            exiting = true;
+            timer.Stop();
+            if (signalRegistration != null)
+            {
+                signalRegistration.Unregister(null);
+                signalRegistration = null;
+            }
+            updater.Dispose();
             if (menu != null) menu.AllowClose = true;
             if (tray != null) tray.Dispose();
             base.OnExit(e);

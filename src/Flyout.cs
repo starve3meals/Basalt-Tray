@@ -19,25 +19,33 @@ namespace BasaltTray
 {
     internal sealed class Flyout
     {
+        private enum Drawer { None, Idle, Service, Update }
+
         internal readonly Window Window;
         private readonly Button primary, open, interval, startup, quit, modelMenu;
+        private readonly Button serviceMenu, restartService, stopService;
+        private readonly Button updateMenu, updatePrimary, updateSecondary;
         private readonly StackPanel choices;
         private readonly Grid modelOptions;
         private readonly Button cancel, confirm;
-        private readonly Border options, notice;
+        private readonly Border options, serviceBox, updateBox, notice;
         private readonly UniformGrid times;
         private View shown;
         private ActionKind shownAction;
         private string shownTarget;
-        private bool asking;
+        private UpdateStatus upgrade = new UpdateStatus();
+        private bool asking, modalOpen;
+        private Drawer activeDrawer = Drawer.None;
         private bool Browsing { get { return modelOptions.Visibility == Visibility.Visible; } }
         private Forms.Screen monitor;
         private System.Drawing.Point anchor;
         private int minutes;
         private double scale = 1;
-        private bool autorun, dark, expanded, placing;
+        private bool autorun, dark, placing;
         internal event Action<View> Execute;
         internal event Action Panel, Exit, ToggleLogin;
+        internal event Action CheckUpdate, StartUpdate, ConfirmUnsignedUpdate, ApplyReadyUpdate, CancelUpdate;
+        internal event Action<string> SelectLocalUpdate;
         internal event Action<int> SetTimer;
         internal event Action Closed;
 
@@ -49,7 +57,16 @@ namespace BasaltTray
                 Window = (Window)XamlReader.Load(resource);
             primary = Part<Button>("Primary"); open = Part<Button>("OpenPanel");
             interval = Part<Button>("IdleMenu"); startup = Part<Button>("Autorun"); quit = Part<Button>("Quit");
-            options = Part<Border>("Options"); notice = Part<Border>("NoticeBox");
+            serviceMenu = Part<Button>("ServiceMenu");
+            restartService = Part<Button>("RestartService");
+            stopService = Part<Button>("StopService");
+            updateMenu = Part<Button>("UpdateMenu");
+            updatePrimary = Part<Button>("UpdatePrimary");
+            updateSecondary = Part<Button>("UpdateSecondary");
+            options = Part<Border>("Options");
+            serviceBox = Part<Border>("ServiceBox");
+            updateBox = Part<Border>("UpdateBox");
+            notice = Part<Border>("NoticeBox");
             times = Part<UniformGrid>("Times");
             modelMenu = Part<Button>("ModelMenu");
             modelOptions = Part<Grid>("ModelOptions");
@@ -71,7 +88,7 @@ namespace BasaltTray
                     HorizontalContentAlignment = HorizontalAlignment.Center, FontSize = 12
                 };
                 AutomationProperties.SetName(b, choice == 0 ? "从不自动卸载" : "空闲 " + choice + " 分钟后卸载");
-                b.Click += delegate { SetTimer(selected); Expand(false); interval.Focus(); };
+                b.Click += delegate { SetTimer(selected); SetDrawer(Drawer.None); interval.Focus(); };
                 times.Children.Add(b);
             }
             // 原位换页后，第二击可能落在管理入口或自启动开关上。先于控件命中处理同一次连击。
@@ -80,7 +97,7 @@ namespace BasaltTray
             };
             primary.Click += delegate {
                 if (shown == null || !primary.IsEnabled || asking || Browsing) return;
-                Expand(false);
+                SetDrawer(Drawer.None);
                 if (shown.Risk != ResumeRisk.None) AskResume();
                 else Execute(shown);
             };
@@ -94,19 +111,100 @@ namespace BasaltTray
             };
             open.Click += delegate { Panel(); };
             quit.Click += delegate { Exit(); };
-            interval.Click += delegate { Expand(!expanded); };
+            interval.Click += delegate { SetDrawer(activeDrawer == Drawer.Idle ? Drawer.None : Drawer.Idle); };
+            serviceMenu.Click += delegate { SetDrawer(activeDrawer == Drawer.Service ? Drawer.None : Drawer.Service); };
+            updateMenu.Click += delegate { SetDrawer(activeDrawer == Drawer.Update ? Drawer.None : Drawer.Update); };
+            restartService.Click += delegate {
+                if (shown == null || !restartService.IsEnabled || Execute == null) return;
+                SetDrawer(Drawer.None);
+                Execute(shown.WithAction(ActionKind.Restart));
+            };
+            stopService.Click += delegate {
+                if (shown == null || !stopService.IsEnabled || Execute == null) return;
+                SetDrawer(Drawer.None);
+                Execute(shown.WithAction(ActionKind.Stop));
+            };
+            updatePrimary.Click += OnUpdatePrimaryClick;
+            updateSecondary.Click += OnUpdateSecondaryClick;
             startup.Click += delegate { ToggleLogin(); };
             Window.PreviewKeyDown += KeyDown;
-            Window.Deactivated += delegate { if (Window.IsVisible) Hide(); };
+            Window.Deactivated += delegate { if (Window.IsVisible && !modalOpen) Hide(); };
             Window.SizeChanged += delegate { if (Window.IsVisible) Place(); };
             Window.DpiChanged += delegate { if (Window.IsVisible) Window.Dispatcher.BeginInvoke(new Action(Place)); };
-            Window.Closing += (sender, e) => { if (!AllowClose) { e.Cancel = true; Hide(); } };
+            SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+            Window.Closing += (sender, e) => {
+                if (!AllowClose) { e.Cancel = true; Hide(); }
+                else SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+            };
             KeyboardNavigation.SetTabNavigation(Window, KeyboardNavigationMode.Cycle);
             minutes = 30;
             Theme(UseDark());
         }
 
         internal bool AllowClose { get; set; }
+
+        private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            Window.Dispatcher.BeginInvoke(new Action(() => {
+                if (AllowClose) return;
+                bool systemDark = UseDark();
+                if (dark != systemDark) Theme(systemDark);
+            }));
+        }
+
+        private void OnUpdatePrimaryClick(object sender, RoutedEventArgs e)
+        {
+            if (!updatePrimary.IsEnabled) return;
+            switch (upgrade.Phase)
+            {
+                case UpdatePhase.Available:
+                    if (StartUpdate != null) StartUpdate();
+                    break;
+                case UpdatePhase.NeedTrustConfirm:
+                    if (ConfirmUnsignedUpdate != null) ConfirmUnsignedUpdate();
+                    break;
+                case UpdatePhase.ReadyToApply:
+                    if (ApplyReadyUpdate != null) ApplyReadyUpdate();
+                    break;
+                default:
+                    if (CheckUpdate != null) CheckUpdate();
+                    break;
+            }
+        }
+
+        private void OnUpdateSecondaryClick(object sender, RoutedEventArgs e)
+        {
+            if (!updateSecondary.IsEnabled) return;
+            if (upgrade.Phase == UpdatePhase.Checking || upgrade.Phase == UpdatePhase.Preparing ||
+                upgrade.Phase == UpdatePhase.NeedTrustConfirm)
+            {
+                if (CancelUpdate != null) CancelUpdate();
+                return;
+            }
+            BrowseLocalArchive();
+        }
+
+        private void BrowseLocalArchive()
+        {
+            modalOpen = true;
+            try
+            {
+                var dialog = new OpenFileDialog {
+                    Title = "选择 Basalt Windows x64 发行归档 (.zip)",
+                    Filter = "Basalt 发行归档 (*.zip)|*.zip",
+                    CheckFileExists = true,
+                    Multiselect = false
+                };
+                bool? picked = dialog.ShowDialog(Window);
+                if (picked == true && !String.IsNullOrWhiteSpace(dialog.FileName) && SelectLocalUpdate != null)
+                    SelectLocalUpdate(dialog.FileName);
+            }
+            finally
+            {
+                modalOpen = false;
+                if (Window.IsVisible) Window.Activate();
+            }
+        }
 
         private void KeyDown(object sender, KeyEventArgs args)
         {
@@ -119,7 +217,15 @@ namespace BasaltTray
             {
                 if (asking) CancelResume();
                 else if (Browsing) { ExpandModels(false); modelMenu.Focus(); }
-                else if (expanded) { Expand(false); interval.Focus(); } else Hide();
+                else if (activeDrawer != Drawer.None)
+                {
+                    Drawer prev = activeDrawer;
+                    SetDrawer(Drawer.None);
+                    if (prev == Drawer.Idle) interval.Focus();
+                    else if (prev == Drawer.Service) serviceMenu.Focus();
+                    else if (prev == Drawer.Update) updateMenu.Focus();
+                }
+                else Hide();
                 args.Handled = true;
             }
             if (args.Key == Key.Down || args.Key == Key.Up)
@@ -193,7 +299,7 @@ namespace BasaltTray
         internal void AskResume()
         {
             if (shown == null || shown.Risk == ResumeRisk.None || shownAction != ActionKind.None || Browsing) return;
-            Expand(false);
+            SetDrawer(Drawer.None);
             asking = true;
             Display(shown);
             cancel.Focus();
@@ -207,13 +313,26 @@ namespace BasaltTray
             primary.Focus();
         }
 
-        private void Expand(bool show)
+        private void SetDrawer(Drawer next)
         {
-            if (show && (asking || Browsing)) return;
-            options.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            Part<ShapePath>("Chevron").RenderTransform = new RotateTransform(show ? 180 : 0);
-            expanded = show;
-            if (show) foreach (Button b in times.Children) if ((int)b.Tag == minutes) b.Focus();
+            if (next != Drawer.None && (asking || Browsing)) return;
+            if (next == Drawer.Service && (shown == null || !shown.CanManageService)) next = Drawer.None;
+            activeDrawer = next;
+            options.Visibility = next == Drawer.Idle ? Visibility.Visible : Visibility.Collapsed;
+            serviceBox.Visibility = next == Drawer.Service ? Visibility.Visible : Visibility.Collapsed;
+            updateBox.Visibility = next == Drawer.Update ? Visibility.Visible : Visibility.Collapsed;
+            Part<ShapePath>("Chevron").RenderTransform = new RotateTransform(next == Drawer.Idle ? 180 : 0);
+            Part<ShapePath>("ServiceChevron").RenderTransform = new RotateTransform(next == Drawer.Service ? 180 : 0);
+            Part<ShapePath>("UpdateChevron").RenderTransform = new RotateTransform(next == Drawer.Update ? 180 : 0);
+            if (next == Drawer.Idle)
+            {
+                foreach (Button b in times.Children)
+                    if ((int)b.Tag == minutes) { b.Focus(); break; }
+            }
+            else if (next == Drawer.Service && restartService.IsEnabled)
+                restartService.Focus();
+            else if (next == Drawer.Update && updatePrimary.IsEnabled)
+                updatePrimary.Focus();
         }
 
         internal void UpdateOptions(int current, bool atLogin)
@@ -234,6 +353,148 @@ namespace BasaltTray
                 b.Foreground = (System.Windows.Media.Brush)Window.Resources[selected ? "OnMint" : "Ink"];
                 b.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             }
+        }
+
+        /// <summary>刷新升级手风琴面板与版本状态标签。</summary>
+        internal void UpdateUpgrade(UpdateStatus state)
+        {
+            upgrade = state != null ? state.Clone() : new UpdateStatus();
+            if (upgrade.Phase == UpdatePhase.Available || upgrade.Phase == UpdatePhase.NeedTrustConfirm ||
+                upgrade.Phase == UpdatePhase.ReadyToApply || upgrade.Phase == UpdatePhase.Failed)
+            {
+                if (!asking && !Browsing && Window.IsVisible && activeDrawer == Drawer.None &&
+                    upgrade.Phase != UpdatePhase.Available)
+                    SetDrawer(Drawer.Update);
+            }
+            RenderMaintenance(shownAction != ActionKind.None);
+        }
+
+        private void RenderMaintenance(bool work)
+        {
+            var d = shown == null ? new Snapshot() : shown.Data;
+            bool canManage = shown != null && shown.CanManageService && !work && !asking &&
+                upgrade.Phase != UpdatePhase.Applying;
+            serviceMenu.IsEnabled = canManage;
+            restartService.IsEnabled = canManage;
+            stopService.IsEnabled = canManage;
+            if (!canManage && activeDrawer == Drawer.Service) SetDrawer(Drawer.None);
+
+            string serviceState = !d.Online ? "未运行" :
+                shown.Mode == Mode.Handoff ? "显卡交接中" :
+                shown.Mode == Mode.External ? "外部接管" :
+                d.Active ? "忙碌中" : "重启 / 停止";
+            Part<TextBlock>("ServiceCaption").Text = serviceState;
+            AutomationProperties.SetName(serviceMenu, "Basalt 服务管理，" + serviceState);
+
+            string installed = !String.IsNullOrEmpty(d.EngineVersion) ? d.EngineVersion : upgrade.InstalledVersion;
+            var verText = Part<TextBlock>("EngineVersionText");
+            string rightBadge;
+            string rightColor = "Muted";
+            switch (upgrade.Phase)
+            {
+                case UpdatePhase.Checking:
+                    rightBadge = "检查中…";
+                    break;
+                case UpdatePhase.Available:
+                    rightBadge = "可升 v" + upgrade.TargetVersion;
+                    rightColor = "Link";
+                    break;
+                case UpdatePhase.NeedTrustConfirm:
+                    rightBadge = "待确认 v" + upgrade.TargetVersion;
+                    rightColor = "Caution";
+                    break;
+                case UpdatePhase.Preparing:
+                    rightBadge = "下载 " + upgrade.Percent + "%";
+                    rightColor = "Blue";
+                    break;
+                case UpdatePhase.ReadyToApply:
+                    rightBadge = "待切换 v" + upgrade.TargetVersion;
+                    rightColor = "Link";
+                    break;
+                case UpdatePhase.Applying:
+                    rightBadge = "升级中…";
+                    rightColor = "Blue";
+                    break;
+                case UpdatePhase.Succeeded:
+                    rightBadge = "v" + (!String.IsNullOrEmpty(installed) ? installed : upgrade.InstalledVersion) + " · 已更新";
+                    rightColor = "Link";
+                    break;
+                case UpdatePhase.UpToDate:
+                    rightBadge = (!String.IsNullOrEmpty(installed) ? "v" + installed + " · " : "") + "已是最新";
+                    break;
+                default:
+                    rightBadge = !String.IsNullOrEmpty(installed) ? "v" + installed : "检查更新";
+                    break;
+            }
+            verText.Text = rightBadge;
+            verText.SetResourceReference(TextBlock.ForegroundProperty, rightColor);
+            AutomationProperties.SetName(updateMenu, "Basalt 版本更新，" + rightBadge);
+
+            bool applying = upgrade.Phase == UpdatePhase.Applying || shownAction == ActionKind.ApplyUpdate;
+            updateMenu.IsEnabled = !asking && (!work || shownAction == ActionKind.ApplyUpdate);
+
+            string summary = upgrade.Message;
+            if (String.IsNullOrEmpty(summary))
+            {
+                summary = !String.IsNullOrEmpty(installed)
+                    ? "当前引擎版本 v" + installed + "，可在线验签升级或导入本地归档"
+                    : "检查官方签名发布包或从本地归档升级 Basalt";
+            }
+            var summaryBlock = Part<TextBlock>("UpdateSummary");
+            summaryBlock.Text = summary;
+            summaryBlock.SetResourceReference(TextBlock.ForegroundProperty,
+                upgrade.Phase == UpdatePhase.Failed || upgrade.Phase == UpdatePhase.NeedTrustConfirm ? "Caution" : "Muted");
+
+            bool showProgress = upgrade.Phase == UpdatePhase.Preparing || applying;
+            Part<Grid>("UpdateProgressRail").Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
+            int pct = applying ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
+            Part<Border>("UpdateProgressBar").Width = 302.0 * (pct / 100.0);
+
+            string primaryText = "检查更新";
+            bool primaryEnabled = !work && !asking && !applying;
+            bool primaryAccent = false;
+            switch (upgrade.Phase)
+            {
+                case UpdatePhase.Checking:
+                    primaryText = "检查中…";
+                    primaryEnabled = false;
+                    break;
+                case UpdatePhase.Available:
+                    primaryText = "升级至 v" + upgrade.TargetVersion;
+                    primaryAccent = true;
+                    break;
+                case UpdatePhase.NeedTrustConfirm:
+                    primaryText = "信任并继续";
+                    primaryAccent = true;
+                    break;
+                case UpdatePhase.Preparing:
+                    primaryText = "准备中…";
+                    primaryEnabled = false;
+                    break;
+                case UpdatePhase.ReadyToApply:
+                    primaryText = "应用 v" + upgrade.TargetVersion;
+                    primaryEnabled = !work && !asking && shown != null && shown.CanApplyUpdate;
+                    primaryAccent = primaryEnabled;
+                    break;
+                case UpdatePhase.Applying:
+                    primaryText = "正在切换…";
+                    primaryEnabled = false;
+                    break;
+            }
+            updatePrimary.Content = primaryText;
+            updatePrimary.IsEnabled = primaryEnabled;
+            updatePrimary.SetResourceReference(Control.BackgroundProperty, primaryAccent ? "Mint" : "SoftButton");
+            updatePrimary.SetResourceReference(Control.ForegroundProperty, primaryAccent ? "OnMint" : "CardInk");
+            updatePrimary.BorderBrush = primaryAccent ? Brushes.Transparent :
+                (System.Windows.Media.Brush)Window.Resources["SoftBorder"];
+            AutomationProperties.SetName(updatePrimary, primaryText);
+
+            bool cancellable = upgrade.Phase == UpdatePhase.Checking || upgrade.Phase == UpdatePhase.Preparing ||
+                upgrade.Phase == UpdatePhase.NeedTrustConfirm;
+            string secondaryText = cancellable ? "取消" : "本地归档…";
+            updateSecondary.Content = secondaryText;
+            updateSecondary.IsEnabled = cancellable ? !applying : (!work && !asking && !applying);
+            AutomationProperties.SetName(updateSecondary, cancellable ? "取消当前更新预备" : "从本地 zip 归档升级 Basalt");
         }
 
         internal static string Label(Mode state)
@@ -299,7 +560,7 @@ namespace BasaltTray
         private void ExpandModels(bool show)
         {
             if (show && (!modelMenu.IsEnabled || !shown.Data.Multiple || asking)) return;
-            if (show) Expand(false);
+            if (show) SetDrawer(Drawer.None);
             modelOptions.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             Part<StackPanel>("Home").Visibility = show ? Visibility.Collapsed : Visibility.Visible;
             if (!show) return;
@@ -362,13 +623,16 @@ namespace BasaltTray
                     resident ? (selected ? "已加载 · 首选" : "已加载") : selected ? "首选" : "未加载";
                 string verb = !m.Available ? "暂时无法使用" : !resident ? "加载并设为首选" :
                     selected ? "当前模型已是首选" : "设为首选";
+                string detailTip = !m.Available && !String.IsNullOrEmpty(m.Error)
+                    ? verb + "（" + m.Error + "）" : verb;
                 string description = m.Id + "，" + state + "，" + verb;
-                if (AutomationProperties.GetName(row) == description) continue;
+                if (AutomationProperties.GetName(row) == description && Equals(row.ToolTip, m.Id + " · " + detailTip))
+                    continue;
                 row.IsEnabled = d.CanChoose(m.Id);
                 row.Opacity = m.Available ? 1 : 0.65;
                 if (resident) row.SetResourceReference(Button.BackgroundProperty,"SoftButton");
                 else row.Background = Brushes.Transparent;
-                row.ToolTip = m.Id + " · " + verb;
+                row.ToolTip = m.Id + " · " + detailTip;
                 AutomationProperties.SetName(row,description);
                 var grid = (DockPanel)row.Content;
                 var action = (TextBlock)grid.Children[0];
@@ -413,6 +677,8 @@ namespace BasaltTray
                 tip += " · " + (available ? "切换模型" : work ? "请等待当前操作完成" :
                     v.Mode == Mode.Handoff ? "显卡交接中" : d.Paused || d.Held ? "恢复后可切换" : "当前任务完成后可切换");
             else if (single) tip += d.Loaded ? " · 设为 OpenCode 首选" : " · 加载并设为首选";
+            if (!String.IsNullOrEmpty(d.VisionWarning))
+                tip += "（视觉提示：" + d.VisionWarning + "）";
             modelMenu.ToolTip = tip;
             AutomationProperties.SetName(modelMenu,tip);
         }
@@ -512,6 +778,25 @@ namespace BasaltTray
                     ShowBadge(Mode.Starting);
                     caption = hint = "正在启动…";
                     break;
+                case ActionKind.Stop:
+                    button = "停止中";
+                    ShowBadge(Mode.Draining, button);
+                    caption = "正在停止服务…";
+                    hint = "正在释放显存并退出本地服务";
+                    break;
+                case ActionKind.Restart:
+                    button = "重启中";
+                    ShowBadge(Mode.Starting, button);
+                    caption = "正在重启服务…";
+                    hint = "正在重启服务并重新读取配置";
+                    break;
+                case ActionKind.ApplyUpdate:
+                    button = "升级中";
+                    ShowBadge(Mode.Starting, button);
+                    caption = "正在升级 Basalt…";
+                    hint = String.IsNullOrEmpty(shownTarget) ? "正在备份并切换新版引擎"
+                        : "正在备份并升级至 v" + shownTarget;
+                    break;
                 case ActionKind.SelectModel:
                     button = "切换中";
                     ShowBadge(Mode.Busy,button);
@@ -536,7 +821,8 @@ namespace BasaltTray
                     }
                     break;
             }
-            bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking;
+            bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking &&
+                upgrade.Phase != UpdatePhase.Applying;
             bool accent = enabled && (v.Action == ActionKind.Resume || v.Action == ActionKind.Start);
             primary.IsEnabled = enabled;
             primary.Visibility = asking || button.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -599,26 +885,29 @@ namespace BasaltTray
             bool work = action != ActionKind.None;
             if (asking && (work || !v.SamePause(shown) || v.Risk != shown.Risk)) asking = false;
             if (Browsing && (work || v.Data.Instance != shown.Data.Instance)) ExpandModels(false);
-            if (work && expanded) Expand(false);
+            if (work && (activeDrawer == Drawer.Idle || activeDrawer == Drawer.Service)) SetDrawer(Drawer.None);
             shown = v;
             shownAction = action;
             shownTarget = target;
             var d = v.Data;
             ShowAction(v,action);
             DisplayModels(v,work);
+            RenderMaintenance(work);
             Part<TextBlock>("Used").Text = d.HasMemory ? GiB(d.Used) : "—";
             Part<TextBlock>("Capacity").Text = d.HasMemory ? "/ " + GiB(d.Total) + " GiB" : "";
             Part<Border>("Meter").Width = d.HasMemory ? 296 * (d.Used / d.Total) : 0;
             Part<TextBlock>("Temp").Text = Math.Round(d.Temperature) + " °C";
             Part<StackPanel>("Heat").Visibility = d.Temperature > 0 ? Visibility.Visible : Visibility.Collapsed;
-            bool keepPaused = action != ActionKind.Resume && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
+            bool keepPaused = action != ActionKind.Resume && action != ActionKind.Stop &&
+                action != ActionKind.Restart && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
             string quitLabel = keepPaused ? "保持暂停并退出托盘" : "退出托盘";
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
             Note("");
-            open.IsEnabled = !work && d.Online;
-            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking;
-            quit.IsEnabled = !work && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
+            bool busyApplying = upgrade.Phase == UpdatePhase.Applying;
+            open.IsEnabled = !work && !busyApplying && d.Online;
+            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
+            quit.IsEnabled = !work && !busyApplying && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
         }
 
         internal void Note(string text)
@@ -682,7 +971,7 @@ namespace BasaltTray
         internal void Hide()
         {
             if (!Window.IsVisible) return;
-            Expand(false);
+            if (activeDrawer == Drawer.Idle || activeDrawer == Drawer.Service) SetDrawer(Drawer.None);
             ExpandModels(false);
             if (asking) CancelResume();
             Window.Hide();

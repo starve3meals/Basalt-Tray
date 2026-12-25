@@ -15,6 +15,19 @@ using System.Web.Script.Serialization;
 
 namespace BasaltTray
 {
+    /// <summary>
+    /// 记录经过端口与启动参数双重认证的本机进程及其创建时间，防止终止服务时因 PID 复用误杀其他进程。
+    /// </summary>
+    internal struct VerifiedProcess
+    {
+        internal readonly int Id;
+        internal readonly long BornTicks;
+        internal VerifiedProcess(int id, long bornTicks)
+        {
+            Id = id; BornTicks = bornTicks;
+        }
+    }
+
     // 绑定到已建立连接的服务端，而非只看端口。服务重启、端口换人时不发送控制请求。
     internal sealed class Peer
     {
@@ -23,6 +36,7 @@ namespace BasaltTray
             bool sort, int family, int table, int reserved);
 
         private string cached = "";
+        private VerifiedProcess[] lineage = new VerifiedProcess[0];
 
         private static int Port(int port)
         {
@@ -92,26 +106,29 @@ namespace BasaltTray
         }
 
         internal uint Launcher { get; private set; }
+        internal VerifiedProcess[] Lineage { get { return (VerifiedProcess[])lineage.Clone(); } }
 
         private bool HasLauncher(Process server)
         {
             int id = server.Id;
             long born = server.StartTime.ToUniversalTime().Ticks;
+            var chain = new List<VerifiedProcess>(4);
             for (int depth = 0; depth < 4; depth++)
             {
                 using (var p = Process.GetProcessById(id))
                 {
                     long time = p.StartTime.ToUniversalTime().Ticks;
                     if (time > born || p.SessionId != EnvironmentSession) return false;
+                    chain.Add(new VerifiedProcess(p.Id, time));
                     bool direct = String.Equals(p.MainModule.FileName, Paths.Engine, StringComparison.OrdinalIgnoreCase);
-                    if (direct && depth != 0) { Launcher = (uint)p.Id; return true; }
+                    if (direct && depth != 0) { Launcher = (uint)p.Id; lineage = chain.ToArray(); return true; }
                     if (!direct && !String.Equals(p.ProcessName, "python", StringComparison.OrdinalIgnoreCase) &&
                         !String.Equals(p.ProcessName, "pythonw", StringComparison.OrdinalIgnoreCase)) return false;
                     using (var data = new ManagementObject("Win32_Process.Handle='" + p.Id + "'"))
                     {
                         data.Get();
                         if (depth == 0 && !Matches(Convert.ToString(data["CommandLine"]),direct)) return false;
-                        if (direct) { Launcher = (uint)p.Id; return true; }
+                        if (direct) { Launcher = (uint)p.Id; lineage = chain.ToArray(); return true; }
                         id = Convert.ToInt32(data["ParentProcessId"]);
                     }
                     born = time;
@@ -143,6 +160,22 @@ namespace BasaltTray
         private readonly Peer peer = new Peer();
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        private readonly object versionLock = new object();
+        private long cachedExeTicks;
+        private long cachedExeLength = -1;
+        private string cachedExeVersion = "";
+
+        internal static string NormalizeVersion(string raw)
+        {
+            if (String.IsNullOrWhiteSpace(raw)) return "";
+            string clean = raw.Trim();
+            int space = clean.IndexOf(' ');
+            if (space > 0) clean = clean.Substring(0, space);
+            if (clean.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                clean = clean.Substring(1);
+            int[] parsed;
+            return ReleaseInstaller.TryParseVersion(clean, out parsed) ? clean : "";
+        }
 
         // 只接受本机服务的有界定长 JSON；不使用系统代理、跳转或远程地址。
         internal static Dictionary<string,object> Decode(Stream stream)
@@ -249,11 +282,29 @@ namespace BasaltTray
                 && !Double.IsInfinity(value) ? value : Double.NaN;
         }
 
-        private static ModelOption ParseModel(object raw)
+        private static Dictionary<string, string> ParseStartupFailures(Dictionary<string, object> startup)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            var failed = Value(startup, "failed") as System.Collections.IList;
+            if (failed == null) return result;
+            foreach (object item in failed)
+            {
+                var row = item as Dictionary<string, object>;
+                if (row == null) continue;
+                string id = (Value(row, "model") ?? Value(row, "id") ?? Value(row, "name")) as string;
+                string err = (Value(row, "error") ?? Value(row, "reason") ?? Value(row, "message")) as string;
+                if (!String.IsNullOrWhiteSpace(id) && !String.IsNullOrWhiteSpace(err))
+                    result[id] = err.Trim();
+            }
+            return result;
+        }
+
+        private static ModelOption ParseModel(object raw, Dictionary<string, string> failures)
         {
             var row = raw as Dictionary<string,object>;
             var id = Value(row,"id") as string;
-            var state = Value(Block(row,"status"),"value") as string;
+            var stateBlock = Block(row,"status");
+            var state = Value(stateBlock,"value") as string;
             long created = Number(row,"created");
             if (String.IsNullOrWhiteSpace(id) || id!=id.Trim() || id.Length>512 || id.Any(Char.IsControl) ||
                 id=="tray-follow" || created<=0 ||
@@ -262,7 +313,13 @@ namespace BasaltTray
             var modes = Value(Block(row,"architecture"),"input_modalities") as System.Collections.IList;
             long context = Number(row,"context_length");
             if (context<=0) context = Number(Block(row,"meta"),"n_ctx");
-            return new ModelOption(id,state,created,Math.Max(0,context),modes!=null && modes.Contains("image"));
+            string failure = Value(stateBlock, "error") as string;
+            if (String.IsNullOrWhiteSpace(failure) && failures != null)
+                failures.TryGetValue(id, out failure);
+            return new ModelOption(id, state, created, Math.Max(0,context),
+                modes != null && modes.Contains("image"),
+                modes != null && modes.Contains("video"),
+                String.IsNullOrWhiteSpace(failure) ? null : failure.Trim());
         }
 
         internal static Snapshot Parse(Dictionary<string,object> info, string stamp)
@@ -276,8 +333,14 @@ namespace BasaltTray
                 Value(activity, "in_flight") == null || String.IsNullOrWhiteSpace(stamp))
                 throw new InvalidDataException("无法识别服务状态");
             var startup = Block(info, "startup");
+            var vision = Block(info, "vision");
+            string visionErr = "";
+            if (vision != null && Flag(vision, "enabled") && !Flag(vision, "available"))
+                visionErr = (Value(vision, "error") as string ?? "").Trim();
             var result = new Snapshot {
                 Instance = stamp + "-" + Number(info,"started"),
+                EngineVersion = NormalizeVersion(Value(info, "engine") as string),
+                VisionWarning = visionErr,
                 Model = Convert.ToString(Value(info,"model"), Inv),
                 Started = Number(info,"started"), InFlight = Number(activity,"in_flight"),
                 Loaded = Flag(info,"loaded"), Paused = Flag(info,"paused"),
@@ -296,7 +359,9 @@ namespace BasaltTray
             {
                 var rows = Value(info,"models") as System.Collections.IList;
                 if (rows==null) throw new InvalidDataException("模型列表无效");
-                result.SetModels(stamp,rows.Cast<object>().Select(ParseModel).ToArray(),info.ContainsKey("loaded_models"));
+                var failures = ParseStartupFailures(startup);
+                result.SetModels(stamp, rows.Cast<object>().Select(r => ParseModel(r, failures)).ToArray(),
+                    info.ContainsKey("loaded_models"));
                 result.Held |= rows.Cast<object>().Any(row=>Flag(row as Dictionary<string,object>,"asleep"));
             }
             return result;
@@ -310,7 +375,53 @@ namespace BasaltTray
             return info == null ? new Snapshot() : Parse(info, stamp);
         }
 
-        /// <summary>仅在手动交接时核对当前服务及本机引擎子进程的 WDDM 专用显存。单位 MiB，计数器不可用则返回空。</summary>
+        /// <summary>按引擎可执行文件指纹缓存读取本地安装的 Basalt 版本号，离线时亦可使用。</summary>
+        public string InstalledVersion()
+        {
+            try
+            {
+                if (!File.Exists(Paths.Engine)) return "";
+                var fi = new FileInfo(Paths.Engine);
+                long ticks = fi.LastWriteTimeUtc.Ticks;
+                long len = fi.Length;
+                lock (versionLock)
+                {
+                    if (ticks == cachedExeTicks && len == cachedExeLength)
+                        return cachedExeVersion;
+                }
+                string line = Launch.ReadFirstLine(Paths.Engine, "--version", Paths.Root, 3500);
+                string parsed = NormalizeVersion(line);
+                lock (versionLock)
+                {
+                    cachedExeTicks = ticks;
+                    cachedExeLength = len;
+                    cachedExeVersion = parsed;
+                }
+                return parsed;
+            }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+
+        internal static bool MatchesGpuCounterInstance(string instanceName, HashSet<int> trackedPids)
+        {
+            if (String.IsNullOrEmpty(instanceName) || !instanceName.StartsWith("pid_", StringComparison.Ordinal))
+                return false;
+            int firstUnderscore = 3;
+            int secondUnderscore = instanceName.IndexOf('_', firstUnderscore + 1);
+            if (secondUnderscore <= firstUnderscore + 1) return false;
+            int pid;
+            if (!Int32.TryParse(instanceName.Substring(firstUnderscore + 1, secondUnderscore - firstUnderscore - 1),
+                    NumberStyles.None, Inv, out pid) || !trackedPids.Contains(pid))
+                return false;
+            int phys = instanceName.LastIndexOf("_phys_", StringComparison.Ordinal);
+            if (phys < 0 || phys + 6 >= instanceName.Length) return false;
+            for (int i = phys + 6; i < instanceName.Length; i++)
+                if (instanceName[i] < '0' || instanceName[i] > '9') return false;
+            return true;
+        }
+
+        /// <summary>核对当前服务及本机推理、视觉编码子进程在全部物理适配器上的 WDDM 专用显存。单位 MiB，计数器不可用则返回空。</summary>
         public long? Dedicated(Snapshot expected)
         {
             int id;
@@ -322,20 +433,22 @@ namespace BasaltTray
                     if (!expected.Instance.StartsWith(id + "-" + service.StartTime.ToUniversalTime().Ticks + "-",
                             StringComparison.Ordinal)) return null;
                 using (var search = new ManagementObjectSearcher(
-                    "SELECT ProcessId,ExecutablePath FROM Win32_Process WHERE ParentProcessId=" + id + " AND Name='basalt.exe'"))
+                    "SELECT ProcessId,ExecutablePath FROM Win32_Process WHERE ParentProcessId=" + id +
+                    " AND (Name='basalt.exe' OR Name='basalt-vision.exe')"))
                 using (var children = search.Get())
                     foreach (ManagementObject p in children)
                         using (p)
-                            if (String.Equals(Convert.ToString(p["ExecutablePath"]),Paths.Engine,StringComparison.OrdinalIgnoreCase))
+                        {
+                            string exePath = Convert.ToString(p["ExecutablePath"]);
+                            if (String.Equals(exePath, Paths.Engine, StringComparison.OrdinalIgnoreCase) ||
+                                String.Equals(exePath, Paths.VisionEngine, StringComparison.OrdinalIgnoreCase))
                                 ids.Add(Convert.ToInt32(p["ProcessId"]));
+                        }
                 var category = new PerformanceCounterCategory("GPU Process Memory");
                 long bytes = 0;
                 foreach (string name in category.GetInstanceNames())
                 {
-                    if (!name.StartsWith("pid_",StringComparison.Ordinal) || !name.EndsWith("_phys_0",StringComparison.Ordinal))
-                        continue;
-                    int pid;
-                    if (!Int32.TryParse(name.Split('_')[1],out pid) || !ids.Contains(pid)) continue;
+                    if (!MatchesGpuCounterInstance(name, ids)) continue;
                     using (var counter = new PerformanceCounter("GPU Process Memory","Dedicated Usage",name,true))
                         bytes += counter.RawValue;
                 }
@@ -383,6 +496,120 @@ namespace BasaltTray
             if (String.IsNullOrEmpty(expected.Model)) throw new InvalidDataException("缺少当前模型");
             var json = new JavaScriptSerializer().Serialize(new { model = expected.Model });
             Call("/v1/unload", json, expected.Instance, out stamp);
+        }
+
+        private static void KillVerified(VerifiedProcess target, int waitMs)
+        {
+            try
+            {
+                using (var proc = Process.GetProcessById(target.Id))
+                {
+                    if (proc.StartTime.ToUniversalTime().Ticks != target.BornTicks) return;
+                    if (!proc.HasExited)
+                    {
+                        try { proc.Kill(); }
+                        catch (InvalidOperationException) { return; }
+                        catch (Win32Exception) { if (proc.HasExited) return; throw; }
+                    }
+                    proc.WaitForExit(waitMs);
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private static bool IsStillAlive(VerifiedProcess target)
+        {
+            try
+            {
+                using (var proc = Process.GetProcessById(target.Id))
+                    return !proc.HasExited && proc.StartTime.ToUniversalTime().Ticks == target.BornTicks;
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        /// <summary>
+        /// 核验进程归属后先暂停排空显存，再有序终止本机 Basalt 服务链并确认端口与二进制写锁完全释放。
+        /// </summary>
+        public void Stop(Snapshot expected)
+        {
+            if (expected == null || String.IsNullOrEmpty(expected.Instance)) return;
+            VerifiedProcess[] chain;
+            using (var probe = new TcpClient(AddressFamily.InterNetwork))
+            {
+                try { probe.Connect(IPAddress.Loopback, Paths.Port); }
+                catch (SocketException ex)
+                {
+                    if (ex.SocketErrorCode == SocketError.ConnectionRefused)
+                    {
+                        ReleaseInstaller.WaitBinariesUnlocked(Paths.Root, 5000);
+                        return;
+                    }
+                    throw;
+                }
+                string stamp = peer.Verify(probe);
+                if (!expected.Instance.StartsWith(stamp + "-", StringComparison.Ordinal))
+                    throw new InvalidOperationException("服务已更换");
+                chain = peer.Lineage;
+            }
+            if (chain.Length == 0) throw new InvalidDataException("缺少已核验的服务进程链");
+
+            // 停止前先通过 /pause 拒绝新请求并优雅归还显存；若有在途任务则拒绝强杀。
+            string unloadResult = Pause(expected);
+            if (unloadResult == "busy")
+                throw new InvalidOperationException("当前有推理任务正在执行，请等待任务完成后再停止");
+
+            var engineChildren = new List<VerifiedProcess>();
+            try
+            {
+                using (var search = new ManagementObjectSearcher(
+                    "SELECT ProcessId,ExecutablePath FROM Win32_Process WHERE ParentProcessId=" + chain[0].Id +
+                    " AND (Name='basalt.exe' OR Name='basalt-vision.exe')"))
+                using (var rows = search.Get())
+                    foreach (ManagementObject row in rows)
+                        using (row)
+                        {
+                            string exePath = Convert.ToString(row["ExecutablePath"]);
+                            if (!String.Equals(exePath, Paths.Engine, StringComparison.OrdinalIgnoreCase) &&
+                                !String.Equals(exePath, Paths.VisionEngine, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            int childPid = Convert.ToInt32(row["ProcessId"]);
+                            try
+                            {
+                                using (var cp = Process.GetProcessById(childPid))
+                                    engineChildren.Add(new VerifiedProcess(childPid, cp.StartTime.ToUniversalTime().Ticks));
+                            }
+                            catch (ArgumentException) { }
+                            catch (InvalidOperationException) { }
+                        }
+            }
+            catch (ManagementException) { }
+
+            // 先终止监听服务端（触发其 lifeline 作业对象自动回收推理/视觉子进程），再等待外层启动器退出。
+            KillVerified(chain[0], 3000);
+            var wait = Stopwatch.StartNew();
+            while (wait.ElapsedMilliseconds < 2000)
+            {
+                bool anyOuter = false;
+                for (int i = 1; i < chain.Length; i++)
+                    if (IsStillAlive(chain[i])) { anyOuter = true; break; }
+                if (!anyOuter) break;
+                Thread.Sleep(100);
+            }
+            for (int i = 0; i < engineChildren.Count; i++)
+                if (IsStillAlive(engineChildren[i])) KillVerified(engineChildren[i], 2000);
+            for (int i = 1; i < chain.Length; i++)
+                if (IsStillAlive(chain[i])) KillVerified(chain[i], 2000);
+
+            var portWait = Stopwatch.StartNew();
+            while (portWait.ElapsedMilliseconds < 5000)
+            {
+                if (!Read().Online) break;
+                Thread.Sleep(120);
+            }
+            if (Read().Online) throw new IOException("本地服务端口未能及时释放");
+            ReleaseInstaller.WaitBinariesUnlocked(Paths.Root, 6000);
         }
 
         // 保持同线程的显卡锁直到实际可连接，避免 MCP 将启动中的服务误判为离线。

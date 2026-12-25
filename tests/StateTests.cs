@@ -16,8 +16,9 @@ namespace BasaltTray
             internal long Time = 1100;
             internal Controller Engine;
             internal bool Occupied, Refuse, FailPause, Stuck, TakeOver, DropNextRead;
-            internal int Pauses, Starts, Resumes, Unloads, Locks, Delays, Loads;
-            internal Action AfterLoad, AfterUnload;
+            internal int Pauses, Starts, Resumes, Unloads, Locks, Delays, Loads, Stops;
+            internal string DiskVersion = "0.10.0";
+            internal Action AfterLoad, AfterUnload, OnStart;
             internal long? Used = 22000;
             private bool held;
             internal Action OnLock, DuringCounters, DuringPause;
@@ -46,10 +47,12 @@ namespace BasaltTray
             {
                 if (!held || Occupied || (s != null && Data.Instance!=s.Instance)) throw new InvalidOperationException("无锁写入");
             }
+            public string InstalledVersion() { return DiskVersion; }
             public Snapshot Read()
             {
                 if (DropNextRead) { DropNextRead=false; throw new IOException("回执后的查询中断"); }
-                return new Snapshot {Instance=Data.Instance,Model=Data.Model,Started=Data.Started,Models=Data.Models,
+                return new Snapshot {Instance=Data.Instance,Model=Data.Model,EngineVersion=Data.EngineVersion,
+                    VisionWarning=Data.VisionWarning,Started=Data.Started,Models=Data.Models,
                     Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,InFlight=Data.InFlight,
                     Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests,
                     Used=Data.Used,Total=Data.Total,Temperature=Data.Temperature};
@@ -59,10 +62,16 @@ namespace BasaltTray
                 if (DuringCounters!=null) { var f=DuringCounters;DuringCounters=null;f(); }
                 return Used;
             }
+            public void Stop(Snapshot s)
+            {
+                RequireLock(s); Stops++;
+                Data.Instance = ""; Data.Loaded = false; Data.Paused = false;
+            }
             public void Start()
             {
                 RequireLock(null); Starts++;
                 if (Delays>0) Basalt.WaitForBinding(()=>{RequireLock(null);return --Delays==0;},ms=>false,5000);
+                if (OnStart != null) OnStart();
             }
             public void Load(Snapshot s, string id)
             {

@@ -16,6 +16,12 @@ namespace BasaltTray
         internal const string Title = "Basalt 本地模型";
         private const string Logo = Paths.Root + @"\Basalt.ico";
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
+        {
+            internal int Left, Top, Right, Bottom;
+        }
+
         internal static Icon Base()
         {
             try { if (File.Exists(Logo)) return new Icon(Logo, 32, 32); }
@@ -33,6 +39,9 @@ namespace BasaltTray
 
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         private static extern IntPtr FindWindow(string className, string title);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr window);
@@ -53,6 +62,35 @@ namespace BasaltTray
             }
             catch (EntryPointNotFoundException) { }
             return Forms.SystemInformation.SmallIconSize.Width;
+        }
+
+        /// <summary>
+        /// 按当前任务栏实际所在显示器及停靠边缘（底/顶/左/右）计算开始菜单唤醒时的贴靠锚点。
+        /// </summary>
+        internal static Point TaskbarAnchor()
+        {
+            try
+            {
+                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+                NativeRect r;
+                if (taskbar != IntPtr.Zero && GetWindowRect(taskbar, out r) && r.Right > r.Left && r.Bottom > r.Top)
+                {
+                    var center = new Point((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2);
+                    var screen = Forms.Screen.FromPoint(center);
+                    var area = screen.WorkingArea;
+                    bool horizontal = (r.Right - r.Left) >= (r.Bottom - r.Top);
+                    if (horizontal)
+                    {
+                        int y = center.Y <= area.Top ? area.Top + 1 : area.Bottom - 1;
+                        return new Point(area.Right - 16, y);
+                    }
+                    int x = center.X <= area.Left ? area.Left + 1 : area.Right - 1;
+                    return new Point(x, area.Bottom - 16);
+                }
+            }
+            catch (Exception) { }
+            var fallback = Forms.Screen.PrimaryScreen.WorkingArea;
+            return new Point(fallback.Right - 16, fallback.Bottom - 1);
         }
 
         internal static Icon Badge(Mode mode, int pixels)
@@ -110,7 +148,8 @@ namespace BasaltTray
                 case Mode.Paused: hint = "模型已卸载，等待手动恢复"; break;
                 default: hint = value.Detail; break;
             }
-            string text = Title + "  ·  " + Flyout.Label(value.Mode) + "\n" + hint;
+            string ver = !String.IsNullOrEmpty(value.Data.EngineVersion) ? " v" + value.Data.EngineVersion : "";
+            string text = Title + ver + "  ·  " + Flyout.Label(value.Mode) + "\n" + hint;
             return text.Length <= 63 ? text : text.Substring(0,61) + "…";
         }
     }
@@ -224,6 +263,7 @@ namespace BasaltTray
         private readonly Forms.NotifyIcon icon = new Forms.NotifyIcon();
         private Icon image;
         private Mode? badge;
+        private int lastPixels;
 
         internal TrayIcon(Action<Point> open)
         {
@@ -238,12 +278,13 @@ namespace BasaltTray
         internal void Update(View v)
         {
             int size = Brand.TrayPixels();
-            if (badge != v.Mode || image == null || image.Width != size)
+            if (badge != v.Mode || image == null || lastPixels != size)
             {
                 var previous = image;
                 image = Brand.Badge(v.Mode,size);
                 icon.Icon = image;
                 badge = v.Mode;
+                lastPixels = size;
                 if (previous != null) previous.Dispose();
             }
             string tip = Brand.Tooltip(v);

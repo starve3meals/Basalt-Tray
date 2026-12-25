@@ -1,7 +1,9 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace BasaltTray
 {
@@ -10,6 +12,7 @@ namespace BasaltTray
     {
         private const uint Suspended = 0x00000004, NoWindow = 0x08000000;
         private const uint KillOnClose = 0x2000;
+        private const uint WaitTimeout = 0x00000102;
         private const int ExtendedLimits = 9;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -57,6 +60,8 @@ namespace BasaltTray
         private static extern bool TerminateProcess(IntPtr process,uint code);
         [DllImport("kernel32.dll",SetLastError=true)]
         private static extern uint WaitForSingleObject(IntPtr handle,uint timeout);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        private static extern bool GetExitCodeProcess(IntPtr process,out uint exitCode);
         [DllImport("kernel32.dll")]
         private static extern bool CloseHandle(IntPtr handle);
 
@@ -107,6 +112,83 @@ namespace BasaltTray
                     CloseHandle(child.Process);
                 }
             }
+        }
+
+        /// <summary>
+        /// 在无窗口作业隔离下同步执行外部工具并返回退出码；超时关闭作业自动终止全部派生子进程。
+        /// </summary>
+        internal static int RunProcess(string exe, string args, string directory, int timeoutMs)
+        {
+            IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+            if (job == IntPtr.Zero) throw new Win32Exception();
+            var child = new Child();
+            bool finished = false;
+            try
+            {
+                SetPending(job, true);
+                var data = new StartupInfo { Size = Marshal.SizeOf(typeof(StartupInfo)) };
+                var command = new StringBuilder("\"" + exe + "\" " + args);
+                if (!CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, false, Suspended | NoWindow,
+                                    IntPtr.Zero, directory, ref data, out child))
+                    throw new Win32Exception();
+                if (!AssignProcessToJobObject(job, child.Process))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    TerminateProcess(child.Process, 1);
+                    throw new Win32Exception(error);
+                }
+                if (ResumeThread(child.Thread) == UInt32.MaxValue) throw new Win32Exception();
+                uint wait = WaitForSingleObject(child.Process, (uint)Math.Max(1, timeoutMs));
+                if (wait == UInt32.MaxValue) throw new Win32Exception();
+                if (wait == WaitTimeout) throw new TimeoutException("外部工具执行超时");
+                uint code;
+                if (!GetExitCodeProcess(child.Process, out code)) throw new Win32Exception();
+                finished = true;
+                return unchecked((int)code);
+            }
+            finally
+            {
+                CloseHandle(job);
+                if (child.Thread != IntPtr.Zero) CloseHandle(child.Thread);
+                if (child.Process != IntPtr.Zero)
+                {
+                    if (!finished) WaitForSingleObject(child.Process, 3000);
+                    CloseHandle(child.Process);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 在无窗口作业保护下读取短命令（如 `--version`）的首行标准输出，超时或失败返回空串。
+        /// </summary>
+        internal static string ReadFirstLine(string exe, string args, string directory, int timeoutMs)
+        {
+            IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+            if (job == IntPtr.Zero) return "";
+            try
+            {
+                SetPending(job, true);
+                var info = new ProcessStartInfo(exe, args) {
+                    WorkingDirectory = directory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                using (var proc = Process.Start(info))
+                {
+                    if (proc == null) return "";
+                    try { AssignProcessToJobObject(job, proc.Handle); }
+                    catch (Win32Exception) { }
+                    Task<string> lineTask = proc.StandardOutput.ReadLineAsync();
+                    if (!proc.WaitForExit(timeoutMs)) return "";
+                    if (!lineTask.Wait(1000)) return "";
+                    return proc.ExitCode == 0 && lineTask.Result != null ? lineTask.Result.Trim() : "";
+                }
+            }
+            catch (Exception) { return ""; }
+            finally { CloseHandle(job); }
         }
     }
 }

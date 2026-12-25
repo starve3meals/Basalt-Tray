@@ -11,12 +11,13 @@ namespace BasaltTray
     // 对应 Basalt /v1/status 的 models 行。Created 属于这个模型服务，不是整个进程。
     internal sealed class ModelOption
     {
-        internal readonly string Id, State;
+        internal readonly string Id, State, Error;
         internal readonly long Created, Context;
-        internal readonly bool Image;
-        internal ModelOption(string id, string state, long created, long context, bool image)
+        internal readonly bool Image, Video;
+        internal ModelOption(string id, string state, long created, long context, bool image,
+            bool video = false, string error = null)
         {
-            Id=id; State=state; Created=created; Context=context; Image=image;
+            Id=id; State=state; Created=created; Context=context; Image=image; Video=video; Error=error;
         }
 
         internal bool Available { get { return State=="unloaded" || State=="loaded"; } }
@@ -64,21 +65,44 @@ namespace BasaltTray
 
     internal sealed partial class LocalStore
     {
+        private string cachedModelsJson;
+        private string cachedSelected;
+        private DateTime cachedModelsWriteUtc;
+
         // 持久化的选择与当前显存驻留分离。文件仅含公开的模型能力，使用同目录原子替换供 OpenCode 读取。
         internal void SyncModels(Snapshot data, string choice=null)
         {
             if (data.Models.Length==0 || data.Starting) return;
             var path = Path.Combine(directory,"models.json");
             var json = new JavaScriptSerializer();
-            string previous = File.Exists(path) ? File.ReadAllText(path) : null;
+            string previous = null;
             string selected = "";
-            if (previous != null)
+            bool exists = File.Exists(path);
+            if (exists)
             {
-                var old = json.Deserialize<Dictionary<string,object>>(previous);
-                if (old==null || !old.ContainsKey("version") || !Equals(old["version"],1) ||
-                    !old.ContainsKey("selected") || !(old["selected"] is string))
-                    throw new InvalidDataException("本地选模记录无效");
-                selected = (string)old["selected"];
+                DateTime writeUtc = File.GetLastWriteTimeUtc(path);
+                if (cachedModelsJson != null && writeUtc == cachedModelsWriteUtc)
+                {
+                    previous = cachedModelsJson;
+                    selected = cachedSelected;
+                }
+                else
+                {
+                    previous = File.ReadAllText(path);
+                    var old = json.Deserialize<Dictionary<string,object>>(previous);
+                    if (old==null || !old.ContainsKey("version") || !Equals(old["version"],1) ||
+                        !old.ContainsKey("selected") || !(old["selected"] is string))
+                        throw new InvalidDataException("本地选模记录无效");
+                    selected = (string)old["selected"];
+                    cachedModelsJson = previous;
+                    cachedSelected = selected;
+                    cachedModelsWriteUtc = writeUtc;
+                }
+            }
+            else
+            {
+                cachedModelsJson = null;
+                cachedSelected = null;
             }
             // 加载中只读已有首选，供同一轮加载结束后的状态复核使用，不发布过渡中的目录。
             if (data.Loading) { data.Selected=selected; return; }
@@ -89,7 +113,13 @@ namespace BasaltTray
                 id=m.Id, context=m.Context, image=m.Image, available=m.Available
             }).ToArray();
             var next = json.Serialize(new {version=1,selected,models});
-            if (previous!=next) Save(path,next);
+            if (previous!=next)
+            {
+                Save(path,next);
+                cachedModelsJson = next;
+                cachedSelected = selected;
+                cachedModelsWriteUtc = File.GetLastWriteTimeUtc(path);
+            }
             data.Selected = selected;
         }
     }
