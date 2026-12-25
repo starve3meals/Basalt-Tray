@@ -395,8 +395,7 @@ namespace BasaltTray
 
             string serviceState = !d.Online ? "未运行" :
                 shown.Mode == Mode.Handoff ? "显卡交接中" :
-                shown.Mode == Mode.External ? "外部接管" :
-                d.Active ? "忙碌中" : "重启 / 停止";
+                (d.Busy || d.Loading || d.Starting) ? "忙碌中" : "重启 / 停止";
             Part<TextBlock>("ServiceCaption").Text = serviceState;
             AutomationProperties.SetName(serviceMenu, "Basalt 服务管理，" + serviceState);
 
@@ -703,7 +702,7 @@ namespace BasaltTray
             {
                 case ActionKind.Start: return "启动 Basalt";
                 case ActionKind.Pause: return "暂停并释放显存";
-                case ActionKind.Resume: return "恢复 Basalt";
+                case ActionKind.Resume: return v.Mode == Mode.External ? "接管并恢复 Basalt" : "恢复 Basalt";
                 case ActionKind.Finish: return "继续释放显存";
             }
             switch (v.Mode)
@@ -741,6 +740,10 @@ namespace BasaltTray
         private string Hint(View v)
         {
             var d = v.Data;
+            if (asking && v.Risk == ResumeRisk.ExternalOwner)
+                return d.HasMemory
+                    ? "当前可用约 " + GiB(d.Total - d.Used) + " GiB · 请确认无外部占用"
+                    : "请确认原暂停程序已不再占用显卡";
             if (asking && v.Risk != ResumeRisk.LowMemory) return "恢复后可能立即加载模型";
             if (v.Risk == ResumeRisk.LowMemory)
                 return (asking ? "当前可用约 " : "可用约 ") + GiB(d.Total - d.Used) +
@@ -856,7 +859,8 @@ namespace BasaltTray
             Part<Grid>("Question").Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
             if (asking)
             {
-                string reason = v.Risk == ResumeRisk.LowMemory ? "显存可能不足" :
+                string reason = v.Risk == ResumeRisk.ExternalOwner ? "接管外部暂停" :
+                    v.Risk == ResumeRisk.LowMemory ? "显存可能不足" :
                     v.Risk == ResumeRisk.UnknownMemory ? "可用显存未知" : "缺少释放记录";
                 Part<TextBlock>("QuestionText").Text = reason;
                 AutomationProperties.SetHelpText(cancel,reason + "，" + hint);

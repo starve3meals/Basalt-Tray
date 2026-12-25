@@ -32,7 +32,7 @@ namespace BasaltTray
         None, Start, Pause, Resume, Finish, SelectModel, Stop, Restart, ApplyUpdate
     }
 
-    internal enum ResumeRisk { None, LowMemory, UnknownMemory, UnknownRelease }
+    internal enum ResumeRisk { None, LowMemory, UnknownMemory, UnknownRelease, ExternalOwner }
 
     // 数据来自同一次 /v1/status。显存按整卡 MiB 显示，不能当作本程序可回收量。
     internal sealed partial class Snapshot
@@ -69,20 +69,22 @@ namespace BasaltTray
         {
             get
             {
-                if (Action != ActionKind.Resume || Data.Multiple) return ResumeRisk.None;
+                if (Action != ActionKind.Resume) return ResumeRisk.None;
+                if (Mode == Mode.External) return ResumeRisk.ExternalOwner;
+                if (Data.Multiple) return ResumeRisk.None;
                 if (!Data.HasMemory) return ResumeRisk.UnknownMemory;
                 if (ReleasedMiB == 0) return ResumeRisk.UnknownRelease;
                 return Data.Total - Data.Used < ReleasedMiB ? ResumeRisk.LowMemory : ResumeRisk.None;
             }
         }
 
-        /// <summary>指示当前视图下托盘是否拥有停止或重启本地服务的控制权（排除忙碌、交接、外部休眠及异常状态）。</summary>
+        /// <summary>指示当前视图下托盘是否允许停止或重启本地服务（排除忙碌推理、加载、启动、ComfyUI 交接及协议异常状态）。</summary>
         internal bool CanManageService
         {
             get
             {
-                return Data.Online && !Data.Active &&
-                    (Mode == Mode.Cold || Mode == Mode.Ready || Mode == Mode.Paused);
+                return Data.Online && !Data.Busy && !Data.Loading && !Data.Starting &&
+                    (Mode == Mode.Cold || Mode == Mode.Ready || Mode == Mode.Paused || Mode == Mode.External);
             }
         }
 
@@ -91,14 +93,24 @@ namespace BasaltTray
         {
             get
             {
-                return Mode == Mode.Offline || CanManageService;
+                return Mode == Mode.Offline || (CanManageService && Mode != Mode.External);
             }
         }
 
         internal bool SamePause(View other)
         {
-            return Action == ActionKind.Resume && other != null && other.Action == ActionKind.Resume &&
-                Receipt != null && other.Receipt != null && Data.Instance == other.Data.Instance &&
+            if (Action != ActionKind.Resume || other == null || other.Action != ActionKind.Resume)
+                return false;
+            if (Mode == Mode.External || other.Mode == Mode.External)
+            {
+                return Mode == Mode.External && other.Mode == Mode.External &&
+                    Receipt == null && other.Receipt == null &&
+                    Data.Instance == other.Data.Instance && Data.Model == other.Data.Model &&
+                    Data.Multiple == other.Data.Multiple && Data.Paused == other.Data.Paused &&
+                    Data.Held == other.Data.Held && Data.Loaded == other.Data.Loaded &&
+                    Data.Last == other.Data.Last && Data.Requests == other.Data.Requests;
+            }
+            return Receipt != null && other.Receipt != null && Data.Instance == other.Data.Instance &&
                 Data.Model == other.Data.Model && Data.Multiple == other.Data.Multiple &&
                 Receipt.Since == other.Receipt.Since && Receipt.Run == other.Receipt.Run &&
                 Receipt.Last == other.Receipt.Last && Receipt.Requests == other.Receipt.Requests &&
@@ -348,7 +360,11 @@ namespace BasaltTray
                     : new View(Mode.Offline, ActionKind.Start, s, "服务未运行，可手动启动");
             nextStart = 0;
             if (s.Held || (s.Paused && owner == null))
-                return new View(Mode.External, ActionKind.None, s, "由其他程序暂停，请从原入口恢复");
+            {
+                bool canTakeOver = !s.Busy && !s.Loading && !s.Starting;
+                return new View(Mode.External, canTakeOver ? ActionKind.Resume : ActionKind.None, s,
+                    canTakeOver ? "由其他程序暂停，可手动确认恢复" : "外部程序正在操作模型，请稍候");
+            }
             if (s.Paused)
             {
                 if (!s.Loaded && !s.Active)
@@ -492,7 +508,7 @@ namespace BasaltTray
         // 停服前统一在控制器锁内排空显存：若恰逢新请求进入则优先唤醒恢复运行；若唤醒亦中断则持久化本机暂停凭据，杜绝沦为无主外部暂停。
         private Snapshot DrainBeforeStop(Snapshot fresh)
         {
-            if (fresh.Paused) return fresh;
+            if (fresh.Paused && !fresh.Loaded && !fresh.Busy && !fresh.Loading && !fresh.Held) return fresh;
             store.VerifyWritable();
             string res = api.Pause(fresh);
             if (res == "unloaded" || res == "not loaded")
@@ -620,7 +636,7 @@ namespace BasaltTray
                 if (!current.CanApplyUpdate)
                 {
                     deferredReason = current.Mode == Mode.External
-                        ? "服务正由外部程序暂停，恢复归属后可应用更新"
+                        ? "请先恢复或停止外部暂停的服务后再应用更新"
                         : "当前有推理或加载任务进行中，完成后可点击应用更新";
                     return current;
                 }
@@ -791,8 +807,8 @@ namespace BasaltTray
 
                 Snapshot fresh = Recheck(s);
                 if (guard.Reserved) return Shared(fresh);
-                if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused || fresh.Held ||
-                    fresh.Model != s.Model || fresh.Starting)
+                if (fresh.Instance != s.Instance || !fresh.Online || fresh.Paused != s.Paused ||
+                    fresh.Held != s.Held || fresh.Model != s.Model || fresh.Starting)
                     return State(fresh, now, Reconcile(fresh, now));
                 if (action == ActionKind.Resume)
                 {

@@ -108,7 +108,7 @@ namespace BasaltTray
             {
                 RequireLock(s); Resumes++;
                 if (FailResume) throw new IOException("恢复通信故障");
-                Data.Paused=false; Data.Loaded=!Data.Multiple;
+                Data.Paused=false; Data.Held=false; Data.Loaded=!Data.Multiple;
             }
         }
 
@@ -211,7 +211,10 @@ namespace BasaltTray
             r.Data.Busy=false;
             Check(r.Run().Mode==Mode.Ready && r.Unloads==0,"忙碌结束重新计时");
             r.Data.Held=true;
-            Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.None,"不干预外部休眠");
+            Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.Resume &&
+                r.Look().Risk==ResumeRisk.ExternalOwner && r.Run(r.Look()).Mode==Mode.External && r.Resumes==0,
+                "外部休眠不自动唤醒，未确认点击不误发恢复");
+            Check(r.Run(r.Look().ConfirmResume()).Mode==Mode.Ready && r.Resumes==1,"显式确认后可手动唤醒外部休眠");
             r=new Rig();r.Time=9500;r.Data.Loading=true;
             Check(r.Run().Mode==Mode.Busy && r.Unloads==0,"加载不卸载");
             r=new Rig();r.Time=9500;r.Data.Starting=true;
@@ -243,7 +246,14 @@ namespace BasaltTray
             startPause=r.Look();r.Refuse=true;
             Check(r.Run(startPause).Mode==Mode.Handoff && r.Pauses==0,"互斥冲突不暂停");
             r=new Rig();r.Data.Paused=true;
-            Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.None,"外部暂停无法托盘恢复");
+            Check(r.Run().Mode==Mode.External && r.Look().Action==ActionKind.Resume &&
+                r.Look().Risk==ResumeRisk.ExternalOwner && r.Run(r.Look()).Mode==Mode.External && r.Resumes==0,
+                "外部暂停须经二次确认方可恢复");
+            r.Occupied=true;
+            var extConfirm = new View(Mode.External,ActionKind.Resume,r.Read(),"外部暂停").ConfirmResume();
+            Check(r.Run(extConfirm).Mode==Mode.Handoff && r.Resumes==0,"手动确认外部恢复仍严格遵守 ComfyUI 交接互斥");
+            r.Occupied=false;
+            Check(r.Run(r.Look().ConfirmResume()).Mode==Mode.Ready && r.Resumes==1,"无交接锁时确认后成功接管恢复外部暂停");
 
             foreach(bool duringCounters in new[]{true,false})
             {

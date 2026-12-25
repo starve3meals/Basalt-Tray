@@ -678,6 +678,36 @@ namespace BasaltTray
                 f.Display(ready);
                 Check(!f.Part<Border>("UpdateBox").IsVisible && f.Part<Button>("UpdateMenu").IsKeyboardFocused,
                     "相同状态重复轮询不重新弹开已收起的面板且保持当前键盘焦点");
+
+                // 验证外部暂停下允许二次确认恢复及服务重启/停止管理，并生成浅深双外观预览
+                var extSnap = new Snapshot {
+                    Instance = "srv-ext", Model = "qwen4-35b-a3b", EngineVersion = "0.11.0",
+                    Paused = true, Loaded = false, Used = 1536, Total = 24463, Temperature = 50
+                };
+                var extView = new View(Mode.External, ActionKind.Resume, extSnap, "由其他程序暂停，可手动确认恢复");
+                f.UpdateUpgrade(new UpdateStatus { InstalledVersion = "0.11.0", Phase = UpdatePhase.UpToDate });
+                f.Theme(false);
+                f.Display(extView);
+                CheckAction(f, "外部暂停", "恢复", "接管并恢复 Basalt", true);
+                Check(f.Part<Button>("ServiceMenu").IsEnabled &&
+                    f.Part<TextBlock>("ServiceCaption").Text == "重启 / 停止", "外部暂停且无交接锁时允许服务管理与恢复入口");
+                Keyboard.ClearFocus();
+                Capture(f, "light-external");
+
+                executed = null;
+                Click(f.Part<Button>("Primary"));
+                win.UpdateLayout();
+                Check(f.Part<Grid>("Question").IsVisible &&
+                    f.Part<TextBlock>("QuestionText").Text == "接管外部暂停" &&
+                    f.Part<TextBlock>("Hint").Text.Contains("GiB") && executed == null,
+                    "点击外部暂停恢复先弹出原位确认并提示当前可用显存");
+                f.Theme(true);
+                Capture(f, "dark-external-confirm");
+                f.Display(extView);
+                Check(f.Part<Grid>("Question").IsVisible, "相同外部暂停轮询不打断用户确认");
+                Click(f.Part<Button>("ConfirmResume"));
+                Check(executed != null && executed.Confirmed && executed.Mode == Mode.External &&
+                    executed.Action == ActionKind.Resume, "确认后提交受控接管恢复意图");
             }
             finally { f.AllowClose = true; win.Close(); }
         }

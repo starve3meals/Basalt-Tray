@@ -209,7 +209,7 @@ namespace BasaltTray
             if (!current.CanApplyUpdate)
             {
                 string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后点击应用" :
-                    current.Mode == Mode.External ? "请从外部恢复归属后点击应用" :
+                    current.Mode == Mode.External ? "请先恢复或停止服务后再点击应用" :
                     "请在当前任务结束后点击应用";
                 updater.MarkDeferredBusy(reason);
                 return;

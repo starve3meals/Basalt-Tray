@@ -556,7 +556,7 @@ namespace BasaltTray
             if (chain.Length == 0) throw new InvalidDataException("缺少已核验的服务进程链");
 
             // 若调用方尚未预先排空，停止前先通过 /pause 拒绝新请求并优雅归还显存；遇忙碌立即 /wake 撤销暂停。
-            if (!expected.Paused)
+            if (!expected.Paused || expected.Loaded || expected.Held)
             {
                 string unloadResult = Pause(expected);
                 if (unloadResult != "unloaded" && unloadResult != "not loaded")
