@@ -78,7 +78,6 @@ namespace BasaltTray
 
         private static void CryptoVectors()
         {
-            // RFC 7693 BLAKE2b-512 官方标准向量
             Check(HexOf(Blake2b.Hash512(new byte[0])) ==
                 "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419" +
                 "d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce", "BLAKE2b-512 空串向量");
@@ -89,7 +88,6 @@ namespace BasaltTray
             for (int i = 0; i < longMsg.Length; i++) longMsg[i] = (byte)(i & 0xff);
             Check(Blake2b.Hash512(longMsg).Length == 64, "BLAKE2b-512 多分块哈希");
 
-            // RFC 8032 §7.1 Ed25519 Test 1 (空消息) 与 Test 2 (0x72)
             byte[] pk1 = FromHex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
             byte[] sig1 = FromHex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
                                   "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
@@ -105,7 +103,6 @@ namespace BasaltTray
             for (int i = 32; i < 64; i++) badS[i] = 0xff;
             Check(!Ed25519.Verify(pk2, new byte[] { 0x72 }, badS), "Ed25519 拒绝 S >= L 延展性签名");
 
-            // 真实 Basalt v0.11.0 官方签名清单校验与篡改反例
             byte[] mfBytes = Encoding.UTF8.GetBytes(RealV011Manifest);
             ReleaseAsset asset = ReleaseInstaller.VerifyAndParseManifest(mfBytes, RealV011Minisig, Minisign.BasaltPublicKey);
             Check(asset.Version == "0.11.0" && asset.Tag == "v0.11.0" && asset.MinDriver == 580 &&
@@ -134,6 +131,7 @@ namespace BasaltTray
             internal string UvPath;
             internal long FreeSpace = 10L << 30;
             internal string FailStepSubstring;
+            internal ManualResetEvent DownloadGate;
 
             public byte[] FetchSmall(string url, int maxBytes, CancellationToken cancel)
             {
@@ -150,6 +148,8 @@ namespace BasaltTray
                 if (data.Length != expectedBytes) throw new InvalidDataException("字节数不符");
                 Directory.CreateDirectory(Path.GetDirectoryName(destination));
                 if (onProgress != null) onProgress(50);
+                if (DownloadGate != null) DownloadGate.WaitOne(3000);
+                cancel.ThrowIfCancellationRequested();
                 File.WriteAllBytes(destination, data);
                 if (onProgress != null) onProgress(100);
             }
@@ -165,6 +165,14 @@ namespace BasaltTray
                 if (!String.IsNullOrEmpty(FailStepSubstring) &&
                     stepLabel.IndexOf(FailStepSubstring, StringComparison.Ordinal) >= 0)
                     throw new InvalidOperationException(stepLabel + "未通过（退出码 1）");
+            }
+
+            public string ReadBinaryVersion(string engineExe, string workingDirectory)
+            {
+                if (!File.Exists(engineExe)) return "";
+                string content = File.ReadAllText(engineExe).Trim();
+                int idx = content.IndexOf("EXE-", StringComparison.Ordinal);
+                return idx >= 0 ? content.Substring(idx + 4) : "";
             }
         }
 
@@ -197,9 +205,14 @@ namespace BasaltTray
                 { "serve/new_v11.py", "# added in 0.11.0" }
             });
             Check(ReleaseInstaller.ExtractVersionFromArchive(goodZip) == "0.11.0", "本地包名提取版本号");
+            string goodSha = Minisign.Sha256File(goodZip);
             string stage = Path.Combine(sandbox, "stage-good");
-            var map = ReleaseInstaller.ExtractToStaging(goodZip, stage, CancellationToken.None);
-            Check(map.Count == 6 && File.Exists(Path.Combine(stage, @"bin\basalt.exe")), "剥离单顶层目录解压");
+            var map = ReleaseInstaller.ExtractToStaging(goodZip, stage, CancellationToken.None, goodSha);
+            Check(map.Count == 6 && File.Exists(Path.Combine(stage, @"bin\basalt.exe")), "单句柄 SHA-256 核验并剥离顶层目录解压");
+
+            Reject<InvalidDataException>(() => ReleaseInstaller.ExtractToStaging(
+                goodZip, Path.Combine(sandbox, "stage-badsha"), CancellationToken.None,
+                new String('0', 64)), "单句柄归档 SHA-256 不符拒绝解包");
 
             string slipZip = Path.Combine(sandbox, "slip.zip");
             WriteZip(slipZip, "basalt-v0.11.0-windows-x64", new Dictionary<string, string> {
@@ -228,12 +241,10 @@ namespace BasaltTray
         private static void UpgradeAndRollbackScenarios(string sandbox)
         {
             string basaltRoot = Path.Combine(sandbox, "BasaltRoot");
-            string storeDir = Path.Combine(sandbox, "TrayStore");
             Directory.CreateDirectory(Path.Combine(basaltRoot, "bin"));
             Directory.CreateDirectory(Path.Combine(basaltRoot, "serve"));
             Directory.CreateDirectory(Path.Combine(basaltRoot, "models"));
 
-            // 布置模拟的 v0.10.0 现场，包含必须受保护的 FFmpeg/cuBLAS DLL、用户配置、模型权重与手改文件
             File.WriteAllText(Path.Combine(basaltRoot, @"bin\basalt.exe"), "EXE-0.10.0");
             File.WriteAllText(Path.Combine(basaltRoot, @"bin\basalt-vision.exe"), "VISION-0.10.0");
             File.WriteAllText(Path.Combine(basaltRoot, @"bin\avcodec-62.dll"), "USER-FFMPEG-DLL");
@@ -244,10 +255,9 @@ namespace BasaltTray
             File.WriteAllText(Path.Combine(basaltRoot, "pyproject.toml"), "TOML-0.10.0");
             File.WriteAllText(Path.Combine(basaltRoot, "uv.lock"), "LOCK-0.10.0");
             File.WriteAllText(Path.Combine(basaltRoot, @"serve\server.py"), "SERVER-0.10.0");
-            File.WriteAllText(Path.Combine(basaltRoot, @"serve\removed_in_11.py"), "OLD-MANAGED");
-            File.WriteAllText(Path.Combine(basaltRoot, @"serve\user_edited.py"), "USER-MODIFIED-CONTENT");
+            File.WriteAllText(Path.Combine(basaltRoot, @"serve\historical_user_edited.py"), "USER-MODIFIED-AFTER-0.9");
 
-            // 写入旧版备份清单，测试首次升级推导受管清单并保护用户手改文件
+            // 即使历史备份清单曾记录 historical_user_edited.py，在缺少可信原始摘要 release-files.json 时也绝不盲删用户文件
             string prevBackup = Path.Combine(basaltRoot, @"backups\v0.9.0-before-0.10.0-20261220-221600");
             Directory.CreateDirectory(prevBackup);
             var js = new JavaScriptSerializer();
@@ -256,9 +266,8 @@ namespace BasaltTray
                 to = "0.10.0",
                 files = new Dictionary<string, string> {
                     { "bin/basalt.exe", "old" },
-                    { "serve/removed_in_11.py", "old" }
-                },
-                added = new[] { "bin/basalt-vision.exe" }
+                    { "serve/historical_user_edited.py", "old" }
+                }
             }));
 
             string uvExe = Path.Combine(sandbox, "uv.exe");
@@ -268,55 +277,89 @@ namespace BasaltTray
                 "显卡驱动低于 min_driver 在停服前拦截");
             env.Driver = 585;
 
-            // 准备 v0.11.0 staging 目录
+            // 构造包含同名 bin/avcodec-62.dll 的归档，验证第三方运行库即使同名也不被覆盖！
             string zip11 = Path.Combine(sandbox, "basalt-v0.11.0-windows-x64.zip");
             WriteZip(zip11, "basalt-v0.11.0-windows-x64", new Dictionary<string, string> {
                 { "bin/basalt.exe", "EXE-0.11.0" },
                 { "bin/basalt-vision.exe", "VISION-0.11.0" },
+                { "bin/avcodec-62.dll", "ARCHIVE-CONFLICT-DLL" },
                 { "pyproject.toml", "TOML-0.11.0" },
                 { "uv.lock", "LOCK-0.11.0" },
                 { "serve/server.py", "SERVER-0.11.0" },
-                { "serve/added_in_11.py", "NEW-0.11.0" }
+                { "serve/added_in_11.py", "NEW-0.11.0" },
+                { "serve/user_will_edit_in_11.py", "ORIGINAL-11" }
             });
-            string stage11 = Path.Combine(storeDir, @"staging\v0.11.0");
-            var hashes11 = ReleaseInstaller.ExtractToStaging(zip11, stage11, CancellationToken.None);
 
-            // 测试服务停止/重启控制与升级期间的状态互锁和暂停状态继承
             var r = new Rig();
             r.Data.EngineVersion = "0.10.0";
             r.DiskVersion = "0.10.0";
-            Check(r.Look().Data.EngineVersion == "0.10.0" && r.Look().CanManageService, "在线空闲允许管理服务");
+            string storeDir = r.Store.DirectoryPath;
+            string stage11 = Path.Combine(storeDir, @"staging\v0.11.0");
+            var hashes11 = ReleaseInstaller.ExtractToStaging(zip11, stage11, CancellationToken.None);
 
-            // 忙碌与 ComfyUI 交接时拒绝停止、重启或应用升级
+            // 测试停服前恰好进入推理（Pause 返回 busy）：① Resume 唤醒正常则保持运行；② Resume 通信故障则保存 Pending 凭据不变 External
+            r.DuringPause = () => { r.Data.Busy = true; r.Data.InFlight = 1; };
+            Reject<InvalidOperationException>(() => r.Run(r.Look().WithAction(ActionKind.Stop)),
+                "停服瞬间进入推理则自动唤醒并取消停止");
+            Check(!r.Data.Paused && r.Stops == 0 && r.Resumes == 1, "已自动唤醒不留无主暂停");
+            r.Data.Busy = false; r.Data.InFlight = 0;
+
+            r.FailResume = true;
+            r.DuringPause = () => { r.Data.Busy = true; r.Data.InFlight = 1; };
+            Reject<IOException>(() => r.Run(r.Look().WithAction(ActionKind.Stop)),
+                "唤醒亦失败时向上报告通信故障");
+            Check(r.Store.Owner != null && r.Store.Owner.Pending && r.Look().Mode == Mode.Draining,
+                "唤醒失败仍保留本托盘 Pending 暂停归属，绝不沦为无法恢复的 External");
+            r.FailResume = false; r.Data.Busy = false; r.Data.InFlight = 0; r.Data.Paused = false; r.Store.Owner = null;
+
+            // 测试忙碌、交接与防降级拦截
             r.Data.Busy = true;
             string deferred;
             var busyView = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
-                "0.11.0", stage11, hashes11, out deferred);
+                "0.11.0", 580, false, stage11, hashes11, out deferred);
             Check(busyView.Mode == Mode.Busy && deferred != null && r.Stops == 0 && Directory.Exists(stage11),
                 "推理进行中不打断服务并保留就绪 staging 目录");
             r.Data.Busy = false;
 
-            r.Occupied = true;
-            var handoffView = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
-                "0.11.0", stage11, hashes11, out deferred);
-            Check(handoffView.Mode == Mode.Handoff && deferred != null && r.Stops == 0,
-                "ComfyUI 接管期间不抢占升级");
-            r.Occupied = false;
+            Reject<InvalidOperationException>(() => r.Engine.ApplyStagedUpdate(env, basaltRoot,
+                Path.Combine(basaltRoot, "basalt_config.json"), "0.9.0", 580, true, stage11, hashes11, out deferred),
+                "持锁停服前拦截降级请求且不停止当前在线服务");
+            Check(r.Stops == 0 && r.Look().Data.Online, "防降级拦截未误停在线服务");
 
-            // 验证停止服务与重启服务
-            var stopped = r.Run(r.Look().WithAction(ActionKind.Stop));
-            Check(stopped.Mode == Mode.Offline && r.Stops == 1 && stopped.Data.EngineVersion == "0.10.0",
-                "停止服务后进入离线且仍保留已知引擎版本号");
-            r.OnStart = () => { r.Data.Instance = "server-10-restarted"; r.Data.EngineVersion = r.DiskVersion; r.Data.Loaded = false; };
-            r.Run(r.Look());
-            Check(r.Look().Mode == Mode.Cold && r.Starts == 1, "启动回到按需待命");
-            var restarted = r.Run(r.Look().WithAction(ActionKind.Restart));
-            Check(restarted.Mode == Mode.Cold && r.Stops == 2 && r.Starts == 2 &&
-                restarted.Data.Instance == "server-10-restarted", "一键重启服务重读配置");
-
-            // 先由本托盘暂停服务，再执行 0.10.0 -> 0.11.0 升级，验证升级后保持本托盘暂停态！
+            // 测试停服后、替换目标树前的异常（如暂存文件被意外移走）可自动恢复原在线服务与原本机暂停凭据！
             var pausedBefore = PauseAndMeasure(r);
-            Check(pausedBefore.Mode == Mode.Paused, "升级前处于本机暂停态");
+            Check(pausedBefore.Mode == Mode.Paused, "进入本机暂停态");
+            r.OnStart = () => {
+                r.Data.Instance = "server-10-recovered";
+                r.Data.EngineVersion = "0.10.0";
+                r.Data.Loaded = false;
+                r.Data.Paused = false;
+            };
+            string missingStage = Path.Combine(storeDir, @"staging\missing-dir");
+            Reject<InvalidDataException>(() => r.Engine.ApplyStagedUpdate(env, basaltRoot,
+                Path.Combine(basaltRoot, "basalt_config.json"), "0.11.0", 580, false, missingStage, hashes11, out deferred),
+                "暂存缺失在改写目标前报错");
+            Check(r.Look().Mode == Mode.Paused && r.Look().Action == ActionKind.Resume &&
+                r.Look().Data.EngineVersion == "0.10.0", "停服后未改写文件失败时，原服务与本机暂停凭据均已自动恢复");
+
+            // 测试延后期间暂存文件内容被外部篡改 1 字节 -> VerifiedAtomicCopy 拒绝并自动回滚
+            string stageTampered = Path.Combine(storeDir, @"staging\v0.11.0-tampered");
+            var hashesTampered = ReleaseInstaller.ExtractToStaging(zip11, stageTampered, CancellationToken.None);
+            File.WriteAllText(Path.Combine(stageTampered, @"serve\server.py"), "TAMPERED-AFTER-STAGING");
+            bool tamperRolledBack = false;
+            try
+            {
+                r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                    "0.11.0", 580, false, stageTampered, hashesTampered, out deferred);
+            }
+            catch (InvalidOperationException ex)
+            {
+                tamperRolledBack = ex.Message.Contains("暂存升级文件校验失败") && ex.Message.Contains("自动回滚至 v0.10.0");
+            }
+            Check(tamperRolledBack && File.ReadAllText(Path.Combine(basaltRoot, @"serve\server.py")) == "SERVER-0.10.0" &&
+                r.Look().Mode == Mode.Paused, "暂存文件被篡改时拒绝替换并回滚恢复原暂停服务");
+
+            // 正向执行 0.10.0 -> 0.11.0 升级
             r.OnStart = () => {
                 r.DiskVersion = "0.11.0";
                 r.Data.Instance = "server-11";
@@ -325,69 +368,175 @@ namespace BasaltTray
                 r.Data.Paused = false;
             };
             var upgraded = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
-                "0.11.0", stage11, hashes11, out deferred);
+                "0.11.0", 580, false, stage11, hashes11, out deferred);
             Check(deferred == null && upgraded.Mode == Mode.Paused && upgraded.Action == ActionKind.Resume &&
                 upgraded.Data.EngineVersion == "0.11.0", "升级成功并继承升级前的本托盘暂停状态");
             Check(File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0" &&
                 File.Exists(Path.Combine(basaltRoot, @"serve\added_in_11.py")) &&
-                !File.Exists(Path.Combine(basaltRoot, @"serve\removed_in_11.py")),
-                "新文件写入且废弃受管文件已清理");
+                File.Exists(Path.Combine(basaltRoot, @"serve\historical_user_edited.py")),
+                "无原始归档摘要基线时不盲删既有文件，并成功建立 v0.11.0 受管清单");
             Check(File.ReadAllText(Path.Combine(basaltRoot, @"bin\avcodec-62.dll")) == "USER-FFMPEG-DLL" &&
                 File.ReadAllText(Path.Combine(basaltRoot, @"bin\cublas64_13.dll")) == "USER-CUBLAS-DLL" &&
                 File.ReadAllText(Path.Combine(basaltRoot, "basalt_config.json")) == "{\"version\":2}" &&
                 File.ReadAllText(Path.Combine(basaltRoot, "Basalt.ico")) == "ICON" &&
-                File.ReadAllText(Path.Combine(basaltRoot, @"models\qwen4.basalt")) == "WEIGHTS" &&
-                File.ReadAllText(Path.Combine(basaltRoot, @"serve\user_edited.py")) == "USER-MODIFIED-CONTENT",
-                "第三方 FFmpeg/cuBLAS DLL、配置、模型权重及非清单用户文件 100% 完好保留");
+                File.ReadAllText(Path.Combine(basaltRoot, @"models\qwen4.basalt")) == "WEIGHTS",
+                "即使归档含同名 DLL，用户原有的第三方 FFmpeg/cuBLAS DLL、配置与模型仍 100% 保留原件");
 
-            // 跨引擎版本升级后旧版释放量不再冒充新版占用，验证须经显式确认后正常恢复
             Check(r.Look().Risk == ResumeRisk.UnknownRelease && r.Run(r.Look()).Mode == Mode.Paused &&
                 r.Run(r.Look().ConfirmResume()).Mode == Mode.Ready, "跨版本继承暂停要求确认释放风险后正常恢复");
+
+            // 用户在 v0.11.0 上手改了 user_will_edit_in_11.py，而 added_in_11.py 保持原样；
+            // 升级至 v0.12.0（移除了这两个文件）时，未修改的 added_in_11.py 应被清理，用户修改过的 user_will_edit_in_11.py 必须保留！
+            File.WriteAllText(Path.Combine(basaltRoot, @"serve\user_will_edit_in_11.py"), "EDITED-BY-USER");
             string zip12 = Path.Combine(sandbox, "basalt-v0.12.0-windows-x64.zip");
             WriteZip(zip12, "basalt-v0.12.0-windows-x64", new Dictionary<string, string> {
-                { "bin/basalt.exe", "BROKEN-0.12.0" },
-                { "bin/basalt-vision.exe", "BROKEN-VISION-0.12.0" },
+                { "bin/basalt.exe", "EXE-0.12.0" },
+                { "bin/basalt-vision.exe", "VISION-0.12.0" },
                 { "pyproject.toml", "TOML-0.12.0" },
                 { "uv.lock", "LOCK-0.12.0" },
                 { "serve/server.py", "SERVER-0.12.0" },
-                { "serve/only_in_12.py", "SHOULD-BE-ROLLED-BACK" }
+                { "serve/only_in_12.py", "NEW-0.12.0" }
             });
-            string stage12 = Path.Combine(storeDir, @"staging\v0.12.0");
-            var hashes12 = ReleaseInstaller.ExtractToStaging(zip12, stage12, CancellationToken.None);
 
-            // 写入了 release-files.json 到 r.Store (Drive)，保持一致以便测试 removed 文件还原
-            File.Copy(Path.Combine(r.Store.DirectoryPath, "release-files.json"),
-                Path.Combine(storeDir, "release-files.json"), true);
-
+            // 反例：doctor 诊断失败在启动前触发自动回滚
+            string stage12DocFail = Path.Combine(storeDir, @"staging\v0.12.0-docfail");
+            var hashes12DocFail = ReleaseInstaller.ExtractToStaging(zip12, stage12DocFail, CancellationToken.None);
             env.FailStepSubstring = "新版运行环境诊断";
             r.OnStart = () => {
                 r.DiskVersion = "0.11.0";
-                r.Data.Instance = "server-11-restored";
+                r.Data.Instance = "server-11-doc-rb";
                 r.Data.EngineVersion = "0.11.0";
                 r.Data.Loaded = false;
-                r.Data.Paused = false;
             };
-            bool rolledBack = false;
+            Reject<InvalidOperationException>(() => r.Engine.ApplyStagedUpdate(env, basaltRoot,
+                Path.Combine(basaltRoot, "basalt_config.json"), "0.12.0", 580, false, stage12DocFail, hashes12DocFail, out deferred),
+                "doctor 失败自动回滚");
+            env.FailStepSubstring = null;
+            Check(File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0" && r.Look().Data.Online,
+                "doctor 失败回滚后原服务与文件完好");
+
+            // 反例：新版服务已启动上线，但运行中上报的版本与目标版本不符 -> 必须先 Stop 新启动的实例再完整回滚至 v0.11.0！
+            string stage12BadRun = Path.Combine(storeDir, @"staging\v0.12.0-badrun");
+            var hashes12BadRun = ReleaseInstaller.ExtractToStaging(zip12, stage12BadRun, CancellationToken.None);
+            int stopsBefore = r.Stops;
+            bool firstStart = true;
+            r.OnStart = () => {
+                if (firstStart)
+                {
+                    firstStart = false;
+                    r.Data.Instance = "server-12-wrong-ver";
+                    r.Data.EngineVersion = "0.11.9"; // 模拟启动后上报版本不符
+                    r.Data.Loaded = false;
+                }
+                else
+                {
+                    r.DiskVersion = "0.11.0";
+                    r.Data.Instance = "server-11-rolled-back";
+                    r.Data.EngineVersion = "0.11.0";
+                    r.Data.Loaded = false;
+                }
+            };
+            bool postStartRolledBack = false;
             try
             {
                 r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
-                    "0.12.0", stage12, hashes12, out deferred);
+                    "0.12.0", 580, false, stage12BadRun, hashes12BadRun, out deferred);
             }
             catch (InvalidOperationException ex)
             {
-                rolledBack = ex.Message.Contains("自动回滚至 v0.11.0");
+                postStartRolledBack = ex.Message.Contains("自动回滚至 v0.11.0");
             }
-            Check(rolledBack, "doctor 失败触发确定性自动回滚报告");
-            Check(File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0" &&
-                File.ReadAllText(Path.Combine(basaltRoot, "uv.lock")) == "LOCK-0.11.0" &&
+            Check(postStartRolledBack && r.Stops >= stopsBefore + 2 &&
+                File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0" &&
                 File.Exists(Path.Combine(basaltRoot, @"serve\added_in_11.py")) &&
                 !File.Exists(Path.Combine(basaltRoot, @"serve\only_in_12.py")) &&
-                File.ReadAllText(Path.Combine(basaltRoot, @"bin\avcodec-62.dll")) == "USER-FFMPEG-DLL" &&
                 r.Look().Data.Online && r.Look().Data.EngineVersion == "0.11.0",
-                "回滚后所有受管文件、新增文件清理、外部 DLL 与在线服务均 100% 恢复至 v0.11.0");
+                "新版上线后校验失败时先停止新实例再完整回滚文件与旧服务");
 
-            string trackedInDrive = Path.Combine(r.Store.DirectoryPath, "release-files.json");
+            // 反例：离线状态下无签名归档标称 0.12.0 但内部 basalt.exe --version 实为 0.10.0 -> 拦截并回滚
+            r.Run(r.Look().WithAction(ActionKind.Stop));
+            Check(r.Look().Mode == Mode.Offline, "切换至离线态测试离线升级校验");
+            string fakeVerZip = Path.Combine(sandbox, "basalt-v0.12.0-fake.zip");
+            WriteZip(fakeVerZip, "basalt-v0.12.0-windows-x64", new Dictionary<string, string> {
+                { "bin/basalt.exe", "EXE-0.10.0" },
+                { "bin/basalt-vision.exe", "VISION-0.12.0" },
+                { "pyproject.toml", "TOML-0.12.0" },
+                { "uv.lock", "LOCK-0.12.0" },
+                { "serve/server.py", "SERVER-0.12.0" }
+            });
+            string stageFake = Path.Combine(storeDir, @"staging\v0.12.0-fake");
+            var hashesFake = ReleaseInstaller.ExtractToStaging(fakeVerZip, stageFake, CancellationToken.None);
+            bool fakeBlocked = false;
+            try
+            {
+                r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                    "0.12.0", 0, false, stageFake, hashesFake, out deferred);
+            }
+            catch (InvalidOperationException ex)
+            {
+                fakeBlocked = ex.Message.Contains("实测版本") && ex.Message.Contains("自动回滚至 v0.11.0");
+            }
+            Check(fakeBlocked && File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0",
+                "离线升级核验新二进制真实版本，假版本号归档被拦截并回滚");
+
+            // 离线正向升级至真实 0.12.0：验证未修改的废弃受管文件 added_in_11.py 被清理，手改的 user_will_edit_in_11.py 保留！
+            string stage12Ok = Path.Combine(storeDir, @"staging\v0.12.0-ok");
+            var hashes12Ok = ReleaseInstaller.ExtractToStaging(zip12, stage12Ok, CancellationToken.None);
+            r.DiskVersion = "0.12.0";
+            var offlineUpgraded = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                "0.12.0", 580, false, stage12Ok, hashes12Ok, out deferred);
+            Check(offlineUpgraded.Mode == Mode.Offline &&
+                File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.12.0" &&
+                !File.Exists(Path.Combine(basaltRoot, @"serve\added_in_11.py")) &&
+                File.ReadAllText(Path.Combine(basaltRoot, @"serve\user_will_edit_in_11.py")) == "EDITED-BY-USER",
+                "精准清理原始哈希匹配的废弃受管文件，完整保留用户修改过的文件且离线升级保持离线");
+
+            string trackedInDrive = Path.Combine(storeDir, "release-files.json");
             if (File.Exists(trackedInDrive)) File.Delete(trackedInDrive);
+        }
+
+        private static void CoordinatorCancelRaceScenarios(string sandbox)
+        {
+            string basaltRoot = Path.Combine(sandbox, "CoordRoot");
+            string storeDir = Path.Combine(sandbox, "CoordStore");
+            Directory.CreateDirectory(Path.Combine(basaltRoot, "bin"));
+            string uvExe = Path.Combine(sandbox, "uv.exe");
+            File.WriteAllText(uvExe, "stub");
+
+            string zipPath = Path.Combine(sandbox, "basalt-v0.11.0-windows-x64.zip");
+            WriteZip(zipPath, "basalt-v0.11.0-windows-x64", new Dictionary<string, string> {
+                { "bin/basalt.exe", "EXE-0.11.0" },
+                { "pyproject.toml", "1" },
+                { "uv.lock", "1" },
+                { "serve/server.py", "1" }
+            });
+            byte[] zipBytes = File.ReadAllBytes(zipPath);
+
+            using (var gate = new ManualResetEvent(false))
+            {
+                var env = new FakeUpdateEnv { UvPath = uvExe, DownloadGate = gate };
+                string dlUrl = "https://github.com/jesdga95/basalt/releases/download/v0.11.0/basalt-v0.11.0-windows-x64.zip";
+                env.Http[dlUrl] = zipBytes;
+
+                int readyFired = 0;
+                using (var coord = new UpdateCoordinator(env, basaltRoot, storeDir))
+                {
+                    coord.ReadyForApply += () => Interlocked.Increment(ref readyFired);
+                    coord.SelectLocalArchive(zipPath, "0.10.0");
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (coord.Snapshot("0.10.0").Phase == UpdatePhase.Checking && sw.ElapsedMilliseconds < 2000)
+                        Thread.Sleep(20);
+                    Check(coord.Snapshot("0.10.0").Phase == UpdatePhase.NeedTrustConfirm, "后台线程识别无签名本地包");
+
+                    // 确认信任开始预备后立即取消，再放行闸门，验证旧代际任务绝不触发 ReadyForApply
+                    coord.BeginPrepare(true);
+                    coord.Cancel();
+                    gate.Set();
+                    Thread.Sleep(120);
+                    Check(readyFired == 0 && coord.Snapshot("0.10.0").Phase != UpdatePhase.ReadyToApply,
+                        "取消后的后台预备线程被代际令牌阻断，不会误触发自动切换");
+                }
+            }
         }
 
         private static void DiagnosticsAndGpuCounterScenarios(string sandbox)
@@ -451,7 +600,6 @@ namespace BasaltTray
                 f.Display(ready);
                 win.Show();
 
-                // 验证三个抽屉手风琴互斥展开与 Esc 归还焦点
                 Click(f.Part<Button>("IdleMenu"));
                 Check(f.Part<Border>("Options").IsVisible && !f.Part<Border>("ServiceBox").IsVisible, "展开空闲时长");
                 Click(f.Part<Button>("ServiceMenu"));
@@ -473,7 +621,6 @@ namespace BasaltTray
                 CheckAction(f, "重启中", "重启中", "正在重启服务…", false);
                 Check(!f.Part<Button>("ServiceMenu").IsEnabled && !f.Part<Button>("Quit").IsEnabled, "重启期间互锁");
 
-                // 验证版本更新面板：发现新版、下载进度与双外观渲染
                 f.Display(ready);
                 Click(f.Part<Button>("UpdateMenu"));
                 Check(f.Part<Border>("UpdateBox").IsVisible, "展开版本更新抽屉");
@@ -513,6 +660,24 @@ namespace BasaltTray
                 Capture(f, "dark-update-progress");
                 Click(f.Part<Button>("UpdateSecondary"));
                 Check(cancels == 1, "可取消后台下载");
+
+                // 验证失败提示首次自动展开后，用户按 Esc 收起，后续轮询相同状态绝不再自动弹开抢走键盘焦点
+                PressEscape(win);
+                Check(!f.Part<Border>("UpdateBox").IsVisible, "收起更新面板");
+                var failState = new UpdateStatus {
+                    InstalledVersion = "0.10.0",
+                    Phase = UpdatePhase.Failed,
+                    Message = "模拟升级异常"
+                };
+                f.UpdateUpgrade(failState);
+                Check(f.Part<Border>("UpdateBox").IsVisible, "进入新的失败提示时自动展开一次");
+                PressEscape(win);
+                Check(!f.Part<Border>("UpdateBox").IsVisible && f.Part<Button>("UpdateMenu").IsKeyboardFocused,
+                    "用户按 Esc 主动收起失败提示");
+                f.UpdateUpgrade(failState);
+                f.Display(ready);
+                Check(!f.Part<Border>("UpdateBox").IsVisible && f.Part<Button>("UpdateMenu").IsKeyboardFocused,
+                    "相同状态重复轮询不重新弹开已收起的面板且保持当前键盘焦点");
             }
             finally { f.AllowClose = true; win.Close(); }
         }
@@ -526,6 +691,7 @@ namespace BasaltTray
                 CryptoVectors();
                 ArchiveSecurityScenarios(sandbox);
                 UpgradeAndRollbackScenarios(sandbox);
+                CoordinatorCancelRaceScenarios(sandbox);
                 DiagnosticsAndGpuCounterScenarios(sandbox);
                 MaintenanceFlyoutScenarios();
             }

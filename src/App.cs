@@ -145,7 +145,7 @@ namespace BasaltTray
             control = new Controller(new Basalt(), new GpuGuard(), store, () => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             updater = new UpdateCoordinator(updateEnv, Paths.Root, Paths.Home);
             updater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshUpgradeUi));
-            updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(RequestApplyUpdate));
+            updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(() => RequestApplyUpdate(true)));
         }
 
         protected override void OnStartup(StartupEventArgs e)
@@ -193,12 +193,19 @@ namespace BasaltTray
             menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
         }
 
-        private void RequestApplyUpdate()
+        private void RequestApplyUpdate(bool autoTriggered)
         {
             if (exiting) return;
             var snap = updater.Snapshot(current.Data.EngineVersion);
             if (snap.Phase != UpdatePhase.ReadyToApply || String.IsNullOrEmpty(snap.StagedDir))
                 return;
+            // 严禁覆盖用户正在执行或已排队的控制意图，保持 ReadyToApply 供当前操作结束后一键应用。
+            if (acting != ActionKind.None || queued != null)
+            {
+                if (autoTriggered)
+                    updater.MarkDeferredBusy("等待当前操作完成后可点击应用");
+                return;
+            }
             if (!current.CanApplyUpdate)
             {
                 string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后点击应用" :
@@ -211,6 +218,7 @@ namespace BasaltTray
             acting = ActionKind.ApplyUpdate;
             selection = snap.TargetVersion;
             updater.MarkApplying();
+            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在升级 Basalt v" + snap.TargetVersion + "…"));
             if (menu != null && menu.Window.IsVisible) Paint();
             if (working) { applyQueued = true; queued = applyIntent; }
             else Begin(applyIntent, false);
@@ -226,6 +234,10 @@ namespace BasaltTray
                     if (acting != ActionKind.None || action.Action == ActionKind.None) return;
                     acting = action.Action;
                     selection = action.Target;
+                    if (acting == ActionKind.Stop)
+                        tray.Update(new View(Mode.Draining, ActionKind.None, current.Data, "正在停止本地服务…"));
+                    else if (acting == ActionKind.Restart)
+                        tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在重启本地服务…"));
                     Paint();
                     if (working) queued = action; else Begin(action,false);
                 };
@@ -250,7 +262,7 @@ namespace BasaltTray
                 menu.CheckUpdate += () => updater.BeginCheck(current.Data.EngineVersion);
                 menu.StartUpdate += () => updater.BeginPrepare(false);
                 menu.ConfirmUnsignedUpdate += () => updater.BeginPrepare(true);
-                menu.ApplyReadyUpdate += RequestApplyUpdate;
+                menu.ApplyReadyUpdate += () => RequestApplyUpdate(false);
                 menu.CancelUpdate += () => updater.Cancel();
                 menu.SelectLocalUpdate += path => updater.SelectLocalArchive(path, current.Data.EngineVersion);
                 menu.Panel += delegate {
@@ -320,9 +332,11 @@ namespace BasaltTray
                 {
                     if (upSnap == null || String.IsNullOrEmpty(upSnap.StagedDir) || hashes == null)
                         throw new InvalidOperationException("未找到已验证的升级预备文件");
+                    int minDriver = upSnap.Candidate != null ? upSnap.Candidate.MinDriver : 0;
+                    bool allowSame = upSnap.Candidate != null && upSnap.Candidate.LocalZipPath != null;
                     string deferred;
                     View res = control.ApplyStagedUpdate(updateEnv, Paths.Root, Paths.Config,
-                        upSnap.TargetVersion, upSnap.StagedDir, hashes, out deferred);
+                        upSnap.TargetVersion, minDriver, allowSame, upSnap.StagedDir, hashes, out deferred);
                     return new StepOutcome { Result = res, DeferredReason = deferred, UpgradedTo = deferred == null ? upSnap.TargetVersion : null };
                 }
                 try

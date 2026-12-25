@@ -80,6 +80,7 @@ namespace BasaltTray
         string FindUvExecutable();
         long GetAvailableFreeBytes(string directory);
         void RunChecked(string exe, string arguments, string workingDirectory, int timeoutMs, string stepLabel);
+        string ReadBinaryVersion(string engineExe, string workingDirectory);
     }
 
     /// <summary>
@@ -283,6 +284,12 @@ namespace BasaltTray
             if (exitCode != 0)
                 throw new InvalidOperationException(stepLabel + "未通过（退出码 " + exitCode + "）");
         }
+
+        /// <summary>在无窗口作业保护下读取指定引擎二进制的真实版本号。</summary>
+        public string ReadBinaryVersion(string engineExe, string workingDirectory)
+        {
+            return Basalt.NormalizeVersion(Launch.ReadFirstLine(engineExe, "--version", workingDirectory, 5000));
+        }
     }
 
     /// <summary>
@@ -314,7 +321,7 @@ namespace BasaltTray
             string clean = text.Trim();
             if (clean.StartsWith("v", StringComparison.OrdinalIgnoreCase)) clean = clean.Substring(1);
             int dash = clean.IndexOf('-');
-            if (dash >= 0) return false; // 正式升级通道仅接受正式版，不自动落入预发布后缀
+            if (dash >= 0) return false;
             string[] tokens = clean.Split('.');
             if (tokens.Length < 2 || tokens.Length > 4) return false;
             var nums = new int[tokens.Length];
@@ -363,7 +370,6 @@ namespace BasaltTray
             if (!TryParseVersion(version, out parsedVer) || String.IsNullOrWhiteSpace(tag) || tag != "v" + version)
                 throw new InvalidDataException("发布清单版本标签不一致");
 
-            // 防止签名与清单跨版本混搭：trusted comment 必须绑定当前 tag（例如 "basalt v0.11.0"）。
             if (String.IsNullOrWhiteSpace(trusted) ||
                 (!String.Equals(trusted.Trim(), "basalt " + tag, StringComparison.Ordinal) &&
                  !trusted.Trim().EndsWith(" " + tag, StringComparison.Ordinal)))
@@ -405,7 +411,7 @@ namespace BasaltTray
         }
 
         /// <summary>
-        /// 从本地 `.zip` 文件名（如 `basalt-v0.11.0-windows-x64.zip`）或内部目录名提取版本号。
+        /// 从本地 `.zip` 文件名（如 `basalt-v0.11.0-windows-x64.zip`）或有限目录项内提取版本号。
         /// </summary>
         internal static string ExtractVersionFromArchive(string zipPath)
         {
@@ -415,6 +421,8 @@ namespace BasaltTray
             using (var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
             {
+                if (archive.Entries.Count > MaxZipEntries)
+                    throw new InvalidDataException("归档条目数量超出安全上限");
                 foreach (var entry in archive.Entries)
                 {
                     int slash = entry.FullName.IndexOfAny(new[] { '/', '\\' });
@@ -479,94 +487,152 @@ namespace BasaltTray
         }
 
         /// <summary>
-        /// 安全解压发布 `.zip` 至 staging 目录，自动剥离单顶层目录前缀，拦截路径穿越、超限炸弹与越界目录，并校验核心锚点文件。
+        /// 逐级校验目标路径及其已存在父目录均不包含符号链接或目录联接（重解析点），防止越界读写。
         /// </summary>
-        internal static Dictionary<string, string> ExtractToStaging(string zipPath, string stagingDir, CancellationToken cancel)
+        internal static void RejectReparsePoints(string rootDir, string targetPath)
+        {
+            string fullRoot = Path.GetFullPath(rootDir).TrimEnd('\\');
+            string current = Path.GetFullPath(targetPath).TrimEnd('\\');
+            if (!String.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase) &&
+                !current.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("目标路径超出受管根目录");
+
+            while (!String.IsNullOrEmpty(current) && current.Length >= fullRoot.Length)
+            {
+                if (Directory.Exists(current) || File.Exists(current))
+                {
+                    FileAttributes attr = File.GetAttributes(current);
+                    if ((attr & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("拒绝操作包含重解析点或目录联接的路径");
+                }
+                if (String.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase)) break;
+                current = Path.GetDirectoryName(current);
+            }
+        }
+
+        private static string ToLowerHex(byte[] bytes)
+        {
+            var sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
+                sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 使用同一只读文件流原子完成可选 SHA-256 核验与安全解压，消除校验与解包间的二次打开竞态（TOCTOU）。
+        /// </summary>
+        internal static Dictionary<string, string> ExtractToStaging(
+            string zipPath,
+            string stagingDir,
+            CancellationToken cancel,
+            string expectedArchiveSha256 = null)
         {
             if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
             Directory.CreateDirectory(stagingDir);
+            RejectReparsePoints(stagingDir, stagingDir);
             string fullStageRoot = Path.GetFullPath(stagingDir);
             if (!fullStageRoot.EndsWith("\\", StringComparison.Ordinal)) fullStageRoot += "\\";
 
             var extracted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            using (var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
+            // 以 FileShare.Read 打开并锁定写入，同一句柄内先验哈希再回绕解压，外部进程无法在验签后篡改归档内容。
+            using (var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
             {
-                if (archive.Entries.Count == 0 || archive.Entries.Count > MaxZipEntries)
-                    throw new InvalidDataException("归档条目数异常");
-
-                var fileEntries = new List<ZipArchiveEntry>();
-                string commonRoot = null;
-                bool hasSingleRoot = true;
-                foreach (var entry in archive.Entries)
-                {
-                    string norm = entry.FullName.Replace('\\', '/').Trim('/');
-                    if (norm.Length == 0) continue;
-                    bool isDir = entry.FullName.EndsWith("/", StringComparison.Ordinal) ||
-                                 entry.FullName.EndsWith("\\", StringComparison.Ordinal);
-                    if (isDir && entry.Length == 0) continue;
-                    fileEntries.Add(entry);
-                    int slash = norm.IndexOf('/');
-                    if (slash <= 0) { hasSingleRoot = false; }
-                    else
-                    {
-                        string head = norm.Substring(0, slash);
-                        if (AllowedTopDirs.Contains(head)) hasSingleRoot = false;
-                        else if (commonRoot == null) commonRoot = head;
-                        else if (!String.Equals(commonRoot, head, StringComparison.Ordinal)) hasSingleRoot = false;
-                    }
-                }
-                if (fileEntries.Count == 0) throw new InvalidDataException("归档内无有效文件");
-
-                long totalBytes = 0;
                 var buffer = new byte[65536];
-                foreach (var entry in fileEntries)
+                if (!String.IsNullOrEmpty(expectedArchiveSha256))
                 {
-                    cancel.ThrowIfCancellationRequested();
-                    string norm = entry.FullName.Replace('\\', '/');
-                    if (norm.StartsWith("/", StringComparison.Ordinal))
-                        throw new InvalidDataException("归档包含非法绝对路径");
-                    if (hasSingleRoot && commonRoot != null)
-                        norm = norm.Substring(commonRoot.Length + 1);
-                    if (!IsAllowedManagedPath(norm))
-                        throw new InvalidDataException("归档包含受保护范围外的路径: " + norm);
-                    if (extracted.ContainsKey(norm))
-                        throw new InvalidDataException("归档存在大小写冲突的重复文件: " + norm);
-
-                    string dest = Path.GetFullPath(Path.Combine(stagingDir, norm.Replace('/', '\\')));
-                    if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("归档路径越界");
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
-
-                    using (var sha = SHA256.Create())
-                    using (var input = entry.Open())
-                    using (var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+                    using (var archiveSha = SHA256.Create())
                     {
-                        long entryWritten = 0;
                         while (true)
                         {
-                            int n = input.Read(buffer, 0, buffer.Length);
+                            cancel.ThrowIfCancellationRequested();
+                            int n = stream.Read(buffer, 0, buffer.Length);
                             if (n <= 0) break;
-                            entryWritten += n;
-                            totalBytes += n;
-                            if (totalBytes > MaxUnpackedBytes)
-                                throw new InvalidDataException("归档解压体积超出安全上限");
-                            sha.TransformBlock(buffer, 0, n, null, 0);
-                            output.Write(buffer, 0, n);
+                            archiveSha.TransformBlock(buffer, 0, n, null, 0);
                         }
-                        if (entry.Length >= 0 && entryWritten != entry.Length)
-                            throw new InvalidDataException("归档条目解压长度不一致");
-                        sha.TransformFinalBlock(buffer, 0, 0);
-                        output.Flush(true);
-                        var sb = new StringBuilder(64);
-                        byte[] hash = sha.Hash;
-                        for (int i = 0; i < hash.Length; i++)
-                            sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-                        extracted[norm] = sb.ToString();
+                        archiveSha.TransformFinalBlock(buffer, 0, 0);
+                        string actualSha = ToLowerHex(archiveSha.Hash);
+                        if (!String.Equals(actualSha, expectedArchiveSha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("归档 SHA-256 与官方签名清单不一致");
+                    }
+                    stream.Position = 0;
+                }
+
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, true))
+                {
+                    if (archive.Entries.Count == 0 || archive.Entries.Count > MaxZipEntries)
+                        throw new InvalidDataException("归档条目数异常");
+
+                    var fileEntries = new List<ZipArchiveEntry>();
+                    string commonRoot = null;
+                    bool hasSingleRoot = true;
+                    foreach (var entry in archive.Entries)
+                    {
+                        string norm = entry.FullName.Replace('\\', '/').Trim('/');
+                        if (norm.Length == 0) continue;
+                        bool isDir = entry.FullName.EndsWith("/", StringComparison.Ordinal) ||
+                                     entry.FullName.EndsWith("\\", StringComparison.Ordinal);
+                        if (isDir && entry.Length == 0) continue;
+                        fileEntries.Add(entry);
+                        int slash = norm.IndexOf('/');
+                        if (slash <= 0) { hasSingleRoot = false; }
+                        else
+                        {
+                            string head = norm.Substring(0, slash);
+                            if (AllowedTopDirs.Contains(head)) hasSingleRoot = false;
+                            else if (commonRoot == null) commonRoot = head;
+                            else if (!String.Equals(commonRoot, head, StringComparison.Ordinal)) hasSingleRoot = false;
+                        }
+                    }
+                    if (fileEntries.Count == 0) throw new InvalidDataException("归档内无有效文件");
+
+                    long totalBytes = 0;
+                    foreach (var entry in fileEntries)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        string norm = entry.FullName.Replace('\\', '/');
+                        if (norm.StartsWith("/", StringComparison.Ordinal))
+                            throw new InvalidDataException("归档包含非法绝对路径");
+                        if (hasSingleRoot && commonRoot != null)
+                            norm = norm.Substring(commonRoot.Length + 1);
+                        if (!IsAllowedManagedPath(norm))
+                            throw new InvalidDataException("归档包含受保护范围外的路径: " + norm);
+                        if (extracted.ContainsKey(norm))
+                            throw new InvalidDataException("归档存在大小写冲突的重复文件: " + norm);
+
+                        string dest = Path.GetFullPath(Path.Combine(stagingDir, norm.Replace('/', '\\')));
+                        if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("归档路径越界");
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                        RejectReparsePoints(stagingDir, dest);
+
+                        using (var sha = SHA256.Create())
+                        using (var input = entry.Open())
+                        using (var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+                        {
+                            long entryWritten = 0;
+                            while (true)
+                            {
+                                cancel.ThrowIfCancellationRequested();
+                                int n = input.Read(buffer, 0, buffer.Length);
+                                if (n <= 0) break;
+                                entryWritten += n;
+                                totalBytes += n;
+                                if (totalBytes > MaxUnpackedBytes)
+                                    throw new InvalidDataException("归档解压体积超出安全上限");
+                                sha.TransformBlock(buffer, 0, n, null, 0);
+                                output.Write(buffer, 0, n);
+                            }
+                            if (entry.Length >= 0 && entryWritten != entry.Length)
+                                throw new InvalidDataException("归档条目解压长度不一致");
+                            sha.TransformFinalBlock(buffer, 0, 0);
+                            output.Flush(true);
+                            extracted[norm] = ToLowerHex(sha.Hash);
+                        }
                     }
                 }
             }
 
+            cancel.ThrowIfCancellationRequested();
             string[] requiredAnchors = { "bin/basalt.exe", "pyproject.toml", "uv.lock", "serve/server.py" };
             for (int i = 0; i < requiredAnchors.Length; i++)
                 if (!extracted.ContainsKey(requiredAnchors[i]))
@@ -593,7 +659,8 @@ namespace BasaltTray
             return uv;
         }
 
-        private static Dictionary<string, string> LoadPreviousManagedFiles(string basaltRoot, string storeDir)
+        // 仅信任由托盘安装时记录的原始归档发布摘要（release-files.json），绝不拿当前磁盘哈希冒充原始基线删除文件。
+        private static Dictionary<string, string> LoadVerifiedManagedFiles(string storeDir)
         {
             var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             string trackedFile = Path.Combine(storeDir, "release-files.json");
@@ -607,57 +674,27 @@ namespace BasaltTray
                     {
                         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var kv in files)
-                            if (IsAllowedManagedPath(kv.Key) && kv.Value is string)
-                                map[kv.Key.Replace('\\', '/')] = ((string)kv.Value).ToLowerInvariant();
+                        {
+                            string hash = kv.Value as string;
+                            if (IsAllowedManagedPath(kv.Key) && IsHex64(hash))
+                                map[kv.Key.Replace('\\', '/')] = hash.ToLowerInvariant();
+                        }
                         return map;
                     }
                 }
                 catch (Exception) { }
             }
-
-            // 首次接管时尝试从 D:\Basalt\backups 下最近一次升级清单推导已知受管文件基线。
-            string backupsRoot = Path.Combine(basaltRoot, "backups");
-            if (Directory.Exists(backupsRoot))
-            {
-                try
-                {
-                    var manifests = new DirectoryInfo(backupsRoot).GetDirectories()
-                        .OrderByDescending(d => d.LastWriteTimeUtc)
-                        .Select(d => Path.Combine(d.FullName, "manifest.json"))
-                        .Where(File.Exists);
-                    foreach (string mf in manifests)
-                    {
-                        var doc = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(mf));
-                        if (doc == null || !doc.ContainsKey("files")) continue;
-                        var oldFiles = doc["files"] as Dictionary<string, object>;
-                        if (oldFiles == null) continue;
-                        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var kv in oldFiles)
-                        {
-                            string key = kv.Key.Replace('\\', '/');
-                            if (IsAllowedManagedPath(key)) result[key] = "";
-                        }
-                        var added = doc.ContainsKey("added") ? doc["added"] as IList : null;
-                        if (added != null)
-                            foreach (object item in added)
-                            {
-                                string key = (item as string ?? "").Replace('\\', '/');
-                                if (IsAllowedManagedPath(key)) result[key] = "";
-                            }
-                        // 对磁盘现存的已知路径回填当前真实哈希，仅供新归档移除旧受管文件时识别。
-                        var keys = result.Keys.ToArray();
-                        foreach (string k in keys)
-                        {
-                            string disk = Path.Combine(basaltRoot, k.Replace('/', '\\'));
-                            if (File.Exists(disk)) result[k] = Minisign.Sha256File(disk);
-                            else result.Remove(k);
-                        }
-                        return result;
-                    }
-                }
-                catch (Exception) { }
-            }
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static bool IsProtectedThirdPartyDll(string relPath, string basaltRoot, Dictionary<string, string> verifiedManaged)
+        {
+            if (!relPath.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ||
+                !relPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string diskPath = Path.Combine(basaltRoot, relPath.Replace('/', '\\'));
+            // 用户自行部署在 bin\ 下的 FFmpeg / cuBLAS 等外部 DLL（不在受管归档记录中）始终保留原件，不被同名项覆盖或删除。
+            return File.Exists(diskPath) && !verifiedManaged.ContainsKey(relPath);
         }
 
         private static void SaveManagedFiles(string storeDir, string version, Dictionary<string, string> files)
@@ -678,17 +715,44 @@ namespace BasaltTray
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
 
-        private static void AtomicCopy(string source, string destination)
+        /// <summary>
+        /// 将源文件写入目标同目录独占临时文件并实时核验预期 SHA-256，校验通过后方可执行原子替换，彻底阻断暂存文件被篡改（TOCTOU）。
+        /// </summary>
+        private static void VerifiedAtomicCopy(string rootGuard, string source, string destination, string expectedSha256)
         {
+            RejectReparsePoints(rootGuard, destination);
             string parent = Path.GetDirectoryName(destination);
             Directory.CreateDirectory(parent);
+            RejectReparsePoints(rootGuard, parent);
             string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.Copy(source, temp, true);
+                var buffer = new byte[65536];
+                using (var sha = SHA256.Create())
+                using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+                {
+                    while (true)
+                    {
+                        int n = input.Read(buffer, 0, buffer.Length);
+                        if (n <= 0) break;
+                        sha.TransformBlock(buffer, 0, n, null, 0);
+                        output.Write(buffer, 0, n);
+                    }
+                    sha.TransformFinalBlock(buffer, 0, 0);
+                    output.Flush(true);
+                    if (!String.IsNullOrEmpty(expectedSha256))
+                    {
+                        string actual = ToLowerHex(sha.Hash);
+                        if (!String.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("暂存升级文件校验失败，内容已被外部修改: " + Path.GetFileName(destination));
+                    }
+                }
                 if (File.Exists(destination))
                 {
                     FileAttributes attrs = File.GetAttributes(destination);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("拒绝替换重解析点文件");
                     if ((attrs & FileAttributes.ReadOnly) != 0)
                         File.SetAttributes(destination, attrs & ~FileAttributes.ReadOnly);
                     File.Replace(temp, destination, null);
@@ -701,18 +765,41 @@ namespace BasaltTray
             }
         }
 
-        private static void ClearPycache(string root)
+        // 仅清理受管目录且跳过任何重解析点子目录，避免越界递归删除。
+        private static void ClearPycacheSafe(string basaltRoot)
         {
             foreach (string sub in new[] { "serve", "tools" })
             {
-                string dir = Path.Combine(root, sub);
-                if (!Directory.Exists(dir)) continue;
-                try
+                string start = Path.Combine(basaltRoot, sub);
+                if (!Directory.Exists(start)) continue;
+                var stack = new Stack<string>();
+                stack.Push(start);
+                while (stack.Count > 0)
                 {
-                    foreach (string cache in Directory.GetDirectories(dir, "__pycache__", SearchOption.AllDirectories))
-                        try { Directory.Delete(cache, true); } catch (IOException) { }
+                    string current = stack.Pop();
+                    try
+                    {
+                        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) continue;
+                        foreach (string child in Directory.GetDirectories(current))
+                        {
+                            if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                            if (String.Equals(Path.GetFileName(child), "__pycache__", StringComparison.OrdinalIgnoreCase))
+                            {
+                                foreach (string pyc in Directory.GetFiles(child, "*.pyc", SearchOption.TopDirectoryOnly))
+                                    try { File.Delete(pyc); } catch (IOException) { }
+                                try
+                                {
+                                    if (Directory.GetFileSystemEntries(child).Length == 0)
+                                        Directory.Delete(child, false);
+                                }
+                                catch (IOException) { }
+                            }
+                            else stack.Push(child);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                 }
-                catch (IOException) { }
             }
         }
 
@@ -745,8 +832,8 @@ namespace BasaltTray
         }
 
         /// <summary>
-        /// 在目标服务已停止且持锁的前提下，执行精确备份、原子替换、`uv sync`、`config check`、`doctor` 与启动校验；
-        /// 任一步骤失败将自动从本次备份完整回滚文件与 Python 环境。
+        /// 在目标服务已停止且持锁的前提下，执行精确备份、摘要复核原子替换、`uv sync`、真实二进制版本核验、`config check`、`doctor` 与启动校验；
+        /// 任一步骤失败均先停止可能已拉起的新进程，再从本次备份完整回滚文件与 Python 环境并恢复原服务。
         /// </summary>
         internal static string ApplyStagedUpgrade(
             IUpdateEnv env,
@@ -758,12 +845,15 @@ namespace BasaltTray
             string stagingDir,
             Dictionary<string, string> stagedHashes,
             Action postVerifyStart,
+            Action stopBeforeRollback,
             Action rollbackRestart)
         {
+            RejectReparsePoints(basaltRoot, basaltRoot);
             string uv = PreflightEnvironment(env, basaltRoot, 0);
             WaitBinariesUnlocked(basaltRoot, 8000);
 
-            var previous = LoadPreviousManagedFiles(basaltRoot, storeDir);
+            var previous = LoadVerifiedManagedFiles(storeDir);
+            var effectiveStaged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var oldDiskHashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var changed = new List<string>();
             var added = new List<string>();
@@ -772,7 +862,15 @@ namespace BasaltTray
             foreach (var kv in stagedHashes.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
                 string rel = kv.Key;
+                if (IsProtectedThirdPartyDll(rel, basaltRoot, previous))
+                    continue;
+                effectiveStaged[rel] = kv.Value;
+                string stageFile = Path.Combine(stagingDir, rel.Replace('/', '\\'));
+                if (!File.Exists(stageFile))
+                    throw new InvalidDataException("升级暂存文件缺失: " + rel);
+
                 string diskPath = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                RejectReparsePoints(basaltRoot, diskPath);
                 if (File.Exists(diskPath))
                 {
                     string oldHash = Minisign.Sha256File(diskPath);
@@ -787,12 +885,12 @@ namespace BasaltTray
             {
                 string rel = kv.Key;
                 if (stagedHashes.ContainsKey(rel)) continue;
-                // 永不删除 bin 目录下的任何 DLL（保护用户自行部署的 FFmpeg 与 cuBLAS 运行库）。
                 if (rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) &&
                     rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     continue;
                 string diskPath = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
                 if (!File.Exists(diskPath)) continue;
+                RejectReparsePoints(basaltRoot, diskPath);
                 string currentHash = Minisign.Sha256File(diskPath);
                 if (!String.IsNullOrEmpty(kv.Value) &&
                     String.Equals(currentHash, kv.Value, StringComparison.OrdinalIgnoreCase))
@@ -804,12 +902,15 @@ namespace BasaltTray
 
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
             string fromTag = String.IsNullOrWhiteSpace(fromVersion) ? "unknown" : fromVersion.TrimStart('v', 'V');
-            string backupDir = Path.Combine(basaltRoot, "backups",
-                "v" + fromTag + "-before-" + toVersion + "-" + stamp);
+            string backupsRoot = Path.Combine(basaltRoot, "backups");
+            Directory.CreateDirectory(backupsRoot);
+            RejectReparsePoints(basaltRoot, backupsRoot);
+            string backupDir = Path.Combine(backupsRoot, "v" + fromTag + "-before-" + toVersion + "-" + stamp);
+            if (Directory.Exists(backupDir))
+                backupDir += "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
             string backupFilesDir = Path.Combine(backupDir, "files");
             Directory.CreateDirectory(backupFilesDir);
 
-            // 先完整落盘所有将被覆盖或移除的原文件副本与 manifest.json，确保回滚锚点 100% 完整后才首次改写目标树。
             foreach (string rel in changed.Concat(removed))
             {
                 string src = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
@@ -838,23 +939,30 @@ namespace BasaltTray
                 {
                     string src = Path.Combine(stagingDir, rel.Replace('/', '\\'));
                     string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
-                    AtomicCopy(src, dst);
+                    VerifiedAtomicCopy(basaltRoot, src, dst, effectiveStaged[rel]);
                 }
                 foreach (string rel in added)
                 {
                     string src = Path.Combine(stagingDir, rel.Replace('/', '\\'));
                     string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
-                    AtomicCopy(src, dst);
+                    VerifiedAtomicCopy(basaltRoot, src, dst, effectiveStaged[rel]);
                     writtenAdded.Add(rel);
                 }
                 foreach (string rel in removed)
                 {
                     string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                    RejectReparsePoints(basaltRoot, dst);
                     if (File.Exists(dst)) File.Delete(dst);
                 }
-                ClearPycache(basaltRoot);
+                ClearPycacheSafe(basaltRoot);
 
                 string engineExe = Path.Combine(basaltRoot, @"bin\basalt.exe");
+                string actualBinVer = env.ReadBinaryVersion(engineExe, basaltRoot);
+                if (String.IsNullOrEmpty(actualBinVer) || CompareVersions(actualBinVer, toVersion) != 0)
+                    throw new InvalidDataException("新引擎二进制实测版本（" +
+                        (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
+                        "）与归档目标版本（" + toVersion + "）不一致");
+
                 env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "uv sync 依赖同步");
                 if (File.Exists(configPath))
                 {
@@ -867,10 +975,6 @@ namespace BasaltTray
                 }
 
                 if (postVerifyStart != null) postVerifyStart();
-                SaveManagedFiles(storeDir, toVersion, stagedHashes);
-                try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true); }
-                catch (IOException) { }
-                return backupDir;
             }
             catch (Exception failure)
             {
@@ -879,7 +983,8 @@ namespace BasaltTray
                 {
                     try
                     {
-                        WaitBinariesUnlocked(basaltRoot, 5000);
+                        if (stopBeforeRollback != null) stopBeforeRollback();
+                        WaitBinariesUnlocked(basaltRoot, 6000);
                         for (int i = writtenAdded.Count - 1; i >= 0; i--)
                         {
                             string dst = Path.Combine(basaltRoot, writtenAdded[i].Replace('/', '\\'));
@@ -889,9 +994,10 @@ namespace BasaltTray
                         {
                             string backupCopy = Path.Combine(backupFilesDir, rel.Replace('/', '\\'));
                             string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
-                            if (File.Exists(backupCopy)) AtomicCopy(backupCopy, dst);
+                            if (File.Exists(backupCopy))
+                                VerifiedAtomicCopy(basaltRoot, backupCopy, dst, oldDiskHashes[rel]);
                         }
-                        ClearPycache(basaltRoot);
+                        ClearPycacheSafe(basaltRoot);
                         if (File.Exists(Path.Combine(basaltRoot, "uv.lock")))
                             env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "回滚 uv sync");
                         if (rollbackRestart != null) rollbackRestart();
@@ -903,11 +1009,18 @@ namespace BasaltTray
                 }
                 throw new InvalidOperationException("升级失败：" + failure.Message + "；" + rollbackNote, failure);
             }
+
+            // 新版引擎与服务已完全就绪后再持久化清单与清理暂存目录，辅助元数据异常不推翻已上线的新服务。
+            try { SaveManagedFiles(storeDir, toVersion, effectiveStaged); }
+            catch (Exception) { }
+            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true); }
+            catch (IOException) { }
+            return backupDir;
         }
     }
 
     /// <summary>
-    /// 管理异步无锁检查、下载、验签与本地归档预备，完成后通知宿主排入持锁切换队列。
+    /// 管理异步无锁检查、下载、验签与本地归档预备，使用代数令牌隔离任务生命周期，杜绝取消与重试竞态。
     /// </summary>
     internal sealed class UpdateCoordinator : IDisposable
     {
@@ -916,6 +1029,7 @@ namespace BasaltTray
         private readonly string storeDir;
         private readonly object sync = new object();
         private CancellationTokenSource cts;
+        private long generation;
         private UpdateStatus status = new UpdateStatus();
         private Dictionary<string, string> stagedHashes;
         internal event Action Changed;
@@ -947,6 +1061,18 @@ namespace BasaltTray
             }
         }
 
+        private bool PublishIfCurrent(long expectedGen, Action<UpdateStatus> mutate)
+        {
+            lock (sync)
+            {
+                if (generation != expectedGen) return false;
+                mutate(status);
+            }
+            var handler = Changed;
+            if (handler != null) handler();
+            return true;
+        }
+
         private void Publish(Action<UpdateStatus> mutate)
         {
             lock (sync) { mutate(status); }
@@ -955,13 +1081,14 @@ namespace BasaltTray
         }
 
         /// <summary>
-        /// 取消当前正在进行的在线检查或归档下载任务。
+        /// 取消当前正在进行的在线检查、本地解析或归档下载任务，并推进代数令牌使旧后台线程失效。
         /// </summary>
         internal void Cancel()
         {
             CancellationTokenSource current;
             lock (sync)
             {
+                generation++;
                 current = cts;
                 cts = null;
                 if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
@@ -984,11 +1111,13 @@ namespace BasaltTray
         internal void BeginCheck(string installedVersion)
         {
             CancellationToken token;
+            long myGen;
             lock (sync)
             {
                 if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
                     status.Phase == UpdatePhase.Applying)
                     return;
+                myGen = ++generation;
                 if (cts != null) cts.Dispose();
                 cts = new CancellationTokenSource();
                 token = cts.Token;
@@ -1011,11 +1140,15 @@ namespace BasaltTray
                     token.ThrowIfCancellationRequested();
 
                     string current;
-                    lock (sync) { current = status.InstalledVersion; }
+                    lock (sync)
+                    {
+                        if (generation != myGen) return;
+                        current = status.InstalledVersion;
+                    }
                     if (!String.IsNullOrEmpty(current) &&
                         ReleaseInstaller.CompareVersions(asset.Version, current) <= 0)
                     {
-                        Publish(s => {
+                        PublishIfCurrent(myGen, s => {
                             s.Phase = UpdatePhase.UpToDate;
                             s.TargetVersion = asset.Version;
                             s.TargetBytes = asset.Size;
@@ -1024,7 +1157,7 @@ namespace BasaltTray
                         });
                         return;
                     }
-                    Publish(s => {
+                    PublishIfCurrent(myGen, s => {
                         s.Phase = UpdatePhase.Available;
                         s.TargetVersion = asset.Version;
                         s.TargetBytes = asset.Size;
@@ -1036,7 +1169,7 @@ namespace BasaltTray
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
-                    Publish(s => {
+                    PublishIfCurrent(myGen, s => {
                         s.Phase = UpdatePhase.Failed;
                         s.Message = "检查更新失败：" + ex.Message;
                     });
@@ -1045,83 +1178,110 @@ namespace BasaltTray
         }
 
         /// <summary>
-        /// 选择本地 `.zip` 归档准备离线升级：同目录存在 `release.json` + `.minisig` 时自动验签；缺失签名时要求用户显式确认信任。
+        /// 在后台线程解析并核验本地 `.zip` 归档（不阻塞 UI 线程）：同目录存在有界 `release.json` + `.minisig` 时自动验签；缺失签名时转入显式确认。
         /// </summary>
         internal void SelectLocalArchive(string zipPath, string installedVersion)
         {
-            if (String.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath)) return;
+            if (String.IsNullOrWhiteSpace(zipPath)) return;
+            CancellationToken token;
+            long myGen;
             lock (sync)
             {
                 if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
                     status.Phase == UpdatePhase.Applying)
                     return;
+                myGen = ++generation;
+                if (cts != null) cts.Dispose();
+                cts = new CancellationTokenSource();
+                token = cts.Token;
                 if (!String.IsNullOrEmpty(installedVersion)) status.InstalledVersion = installedVersion;
+                status.Phase = UpdatePhase.Checking;
+                status.Percent = 0;
+                status.Message = "正在核验本地归档元数据…";
             }
-            try
-            {
-                var info = new FileInfo(zipPath);
-                if (info.Length <= 0 || info.Length > (1024L << 20))
-                    throw new InvalidDataException("本地归档体积异常");
-                string folder = Path.GetDirectoryName(zipPath) ?? "";
-                string mfPath = Path.Combine(folder, "release.json");
-                string sigPath = Path.Combine(folder, "release.json.minisig");
+            var notify = Changed;
+            if (notify != null) notify();
 
-                if (File.Exists(mfPath) && File.Exists(sigPath))
+            ThreadPool.QueueUserWorkItem(delegate {
+                try
                 {
-                    ReleaseAsset signedAsset = ReleaseInstaller.VerifyAndParseManifest(
-                        File.ReadAllBytes(mfPath), File.ReadAllText(sigPath, Encoding.UTF8), Minisign.BasaltPublicKey);
-                    if (info.Length != signedAsset.Size)
-                        throw new InvalidDataException("本地归档大小与同目录签名清单不一致");
-                    if (!String.IsNullOrEmpty(installedVersion) &&
-                        ReleaseInstaller.CompareVersions(signedAsset.Version, installedVersion) < 0)
-                        throw new InvalidDataException("拒绝降级至旧版本 v" + signedAsset.Version);
-                    signedAsset.LocalZipPath = zipPath;
-                    Publish(s => {
-                        s.Candidate = signedAsset;
-                        s.TargetVersion = signedAsset.Version;
-                        s.TargetBytes = signedAsset.Size;
+                    if (!File.Exists(zipPath)) throw new FileNotFoundException("找不到指定的本地归档文件");
+                    var info = new FileInfo(zipPath);
+                    if (info.Length <= 0 || info.Length > (1024L << 20))
+                        throw new InvalidDataException("本地归档体积超出允许范围");
+                    string folder = Path.GetDirectoryName(zipPath) ?? "";
+                    string mfPath = Path.Combine(folder, "release.json");
+                    string sigPath = Path.Combine(folder, "release.json.minisig");
+                    token.ThrowIfCancellationRequested();
+
+                    string currentVer;
+                    lock (sync) { currentVer = status.InstalledVersion; }
+
+                    if (File.Exists(mfPath) && File.Exists(sigPath))
+                    {
+                        if (new FileInfo(mfPath).Length > 262144 || new FileInfo(sigPath).Length > 16384)
+                            throw new InvalidDataException("同目录签名清单文件体积超出安全上限");
+                        ReleaseAsset signedAsset = ReleaseInstaller.VerifyAndParseManifest(
+                            File.ReadAllBytes(mfPath), File.ReadAllText(sigPath, Encoding.UTF8), Minisign.BasaltPublicKey);
+                        if (info.Length != signedAsset.Size)
+                            throw new InvalidDataException("本地归档大小与同目录签名清单不一致");
+                        if (!String.IsNullOrEmpty(currentVer) &&
+                            ReleaseInstaller.CompareVersions(signedAsset.Version, currentVer) < 0)
+                            throw new InvalidDataException("拒绝降级至旧版本 v" + signedAsset.Version);
+                        signedAsset.LocalZipPath = zipPath;
+                        token.ThrowIfCancellationRequested();
+
+                        bool accepted = PublishIfCurrent(myGen, s => {
+                            s.Phase = UpdatePhase.Available;
+                            s.Candidate = signedAsset;
+                            s.TargetVersion = signedAsset.Version;
+                            s.TargetBytes = signedAsset.Size;
+                        });
+                        if (accepted) BeginPrepare(false);
+                        return;
+                    }
+
+                    string version = ReleaseInstaller.ExtractVersionFromArchive(zipPath);
+                    if (!String.IsNullOrEmpty(currentVer) &&
+                        ReleaseInstaller.CompareVersions(version, currentVer) < 0)
+                        throw new InvalidDataException("拒绝降级至旧版本 v" + version);
+                    token.ThrowIfCancellationRequested();
+
+                    var unsignedAsset = new ReleaseAsset {
+                        Version = version,
+                        Tag = "v" + version,
+                        AssetName = info.Name,
+                        Size = info.Length,
+                        LocalZipPath = zipPath,
+                        Signed = false
+                    };
+                    PublishIfCurrent(myGen, s => {
+                        s.Phase = UpdatePhase.NeedTrustConfirm;
+                        s.Candidate = unsignedAsset;
+                        s.TargetVersion = version;
+                        s.TargetBytes = info.Length;
+                        s.Message = "同目录未附带 release.json.minisig，确认信任本地 v" + version + " 归档？";
                     });
-                    BeginPrepare();
-                    return;
                 }
-
-                string version = ReleaseInstaller.ExtractVersionFromArchive(zipPath);
-                if (!String.IsNullOrEmpty(installedVersion) &&
-                    ReleaseInstaller.CompareVersions(version, installedVersion) < 0)
-                    throw new InvalidDataException("拒绝降级至旧版本 v" + version);
-
-                var unsignedAsset = new ReleaseAsset {
-                    Version = version,
-                    Tag = "v" + version,
-                    AssetName = info.Name,
-                    Size = info.Length,
-                    LocalZipPath = zipPath,
-                    Signed = false
-                };
-                Publish(s => {
-                    s.Phase = UpdatePhase.NeedTrustConfirm;
-                    s.Candidate = unsignedAsset;
-                    s.TargetVersion = version;
-                    s.TargetBytes = info.Length;
-                    s.Message = "同目录未附带 release.json.minisig，确认信任本地 v" + version + " 归档？";
-                });
-            }
-            catch (Exception ex)
-            {
-                Publish(s => {
-                    s.Phase = UpdatePhase.Failed;
-                    s.Message = "本地归档校验未通过：" + ex.Message;
-                });
-            }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    PublishIfCurrent(myGen, s => {
+                        s.Phase = UpdatePhase.Failed;
+                        s.Message = "本地归档校验未通过：" + ex.Message;
+                    });
+                }
+            });
         }
 
         /// <summary>
-        /// 异步执行阶段一：环境预检、下载（或读取已选本地包）、核验 SHA-256 并安全解压到 staging 目录。
+        /// 异步执行阶段一：环境预检、下载（或读取已选本地包）、单句柄核验 SHA-256 并安全解压到独立代际 staging 目录。
         /// </summary>
         internal void BeginPrepare(bool confirmUnsignedLocal = false)
         {
             ReleaseAsset candidate;
             CancellationToken token;
+            long myGen;
             lock (sync)
             {
                 if (status.Candidate == null) return;
@@ -1130,6 +1290,7 @@ namespace BasaltTray
                 if (!String.IsNullOrEmpty(status.InstalledVersion) && status.Candidate.LocalZipPath == null &&
                     ReleaseInstaller.CompareVersions(status.Candidate.Version, status.InstalledVersion) <= 0)
                     return;
+                myGen = ++generation;
                 candidate = status.Candidate;
                 if (cts != null) cts.Dispose();
                 cts = new CancellationTokenSource();
@@ -1144,10 +1305,12 @@ namespace BasaltTray
             if (notify != null) notify();
 
             ThreadPool.QueueUserWorkItem(delegate {
+                string opTag = myGen + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
                 string stageRoot = Path.Combine(storeDir, "staging");
                 string zipTarget = candidate.LocalZipPath ??
-                    Path.Combine(stageRoot, "basalt-v" + candidate.Version + ".zip");
-                string unpackDir = Path.Combine(stageRoot, "v" + candidate.Version);
+                    Path.Combine(stageRoot, "basalt-v" + candidate.Version + "-" + opTag + ".zip");
+                string unpackDir = Path.Combine(stageRoot, "v" + candidate.Version + "-" + opTag);
+                string obsoleteStageDir = null;
                 try
                 {
                     ReleaseInstaller.PreflightEnvironment(env, basaltRoot, candidate.MinDriver);
@@ -1156,7 +1319,7 @@ namespace BasaltTray
                     if (candidate.LocalZipPath == null)
                     {
                         env.DownloadFile(candidate.DownloadUrl, zipTarget, candidate.Size, pct => {
-                            Publish(s => {
+                            PublishIfCurrent(myGen, s => {
                                 if (s.Phase == UpdatePhase.Preparing)
                                 {
                                     s.Percent = Math.Min(92, pct);
@@ -1167,27 +1330,50 @@ namespace BasaltTray
                     }
                     token.ThrowIfCancellationRequested();
 
-                    if (candidate.Signed)
-                    {
-                        Publish(s => { s.Percent = 94; s.Message = "正在核验 SHA-256 摘要…"; });
-                        string actualSha = Minisign.Sha256File(zipTarget);
-                        if (!String.Equals(actualSha, candidate.Sha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("归档 SHA-256 与官方签名清单不一致");
-                    }
+                    PublishIfCurrent(myGen, s => {
+                        s.Percent = 95;
+                        s.Message = candidate.Signed ? "正在单句柄核验 SHA-256 并安全解包…" : "正在安全解包至临时目录…";
+                    });
+                    var hashes = ReleaseInstaller.ExtractToStaging(
+                        zipTarget, unpackDir, token, candidate.Signed ? candidate.Sha256 : null);
 
-                    Publish(s => { s.Percent = 97; s.Message = "正在安全解包至临时目录…"; });
-                    var hashes = ReleaseInstaller.ExtractToStaging(zipTarget, unpackDir, token);
+                    string stageEngine = Path.Combine(unpackDir, @"bin\basalt.exe");
+                    string stageBinVer = env.ReadBinaryVersion(stageEngine, unpackDir);
+                    if (!String.IsNullOrEmpty(stageBinVer) &&
+                        ReleaseInstaller.CompareVersions(stageBinVer, candidate.Version) != 0)
+                        throw new InvalidDataException("归档内引擎二进制实测版本（" + stageBinVer +
+                            "）与声明版本（" + candidate.Version + "）不一致");
+
                     if (candidate.LocalZipPath == null && File.Exists(zipTarget))
                         try { File.Delete(zipTarget); } catch (IOException) { }
 
+                    bool committed = false;
                     lock (sync)
                     {
-                        stagedHashes = hashes;
-                        status.Phase = UpdatePhase.ReadyToApply;
-                        status.Percent = 100;
-                        status.StagedDir = unpackDir;
-                        status.Message = "v" + candidate.Version + " 已验证就绪，等待空闲切换";
+                        if (!token.IsCancellationRequested && generation == myGen)
+                        {
+                            obsoleteStageDir = status.StagedDir;
+                            stagedHashes = hashes;
+                            status.Phase = UpdatePhase.ReadyToApply;
+                            status.Percent = 100;
+                            status.StagedDir = unpackDir;
+                            status.Message = "v" + candidate.Version + " 已验证就绪，等待空闲切换";
+                            committed = true;
+                        }
                     }
+
+                    if (!committed)
+                    {
+                        try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
+                        return;
+                    }
+                    if (!String.IsNullOrEmpty(obsoleteStageDir) &&
+                        !String.Equals(obsoleteStageDir, unpackDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { if (Directory.Exists(obsoleteStageDir)) Directory.Delete(obsoleteStageDir, true); }
+                        catch (IOException) { }
+                    }
+
                     var ch = Changed;
                     if (ch != null) ch();
                     var ready = ReadyForApply;
@@ -1196,13 +1382,15 @@ namespace BasaltTray
                 catch (OperationCanceledException)
                 {
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
+                    if (candidate.LocalZipPath == null && File.Exists(zipTarget))
+                        try { File.Delete(zipTarget); } catch (IOException) { }
                 }
                 catch (Exception ex)
                 {
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
                     if (candidate.LocalZipPath == null && File.Exists(zipTarget))
                         try { File.Delete(zipTarget); } catch (IOException) { }
-                    Publish(s => {
+                    PublishIfCurrent(myGen, s => {
                         s.Phase = UpdatePhase.Failed;
                         s.Percent = 0;
                         s.Message = ex.Message;
@@ -1234,6 +1422,7 @@ namespace BasaltTray
         {
             lock (sync)
             {
+                generation++;
                 stagedHashes = null;
                 status.InstalledVersion = newVersion;
                 status.Phase = UpdatePhase.Succeeded;
@@ -1253,11 +1442,11 @@ namespace BasaltTray
             });
         }
 
-        /// <summary>释放取消令牌句柄。</summary>
+        /// <summary>取消进行中的任务并释放令牌句柄。</summary>
         public void Dispose()
         {
             CancellationTokenSource current;
-            lock (sync) { current = cts; cts = null; }
+            lock (sync) { generation++; current = cts; cts = null; }
             if (current != null) { current.Cancel(); current.Dispose(); }
         }
     }

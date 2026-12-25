@@ -555,11 +555,20 @@ namespace BasaltTray
             }
             if (chain.Length == 0) throw new InvalidDataException("缺少已核验的服务进程链");
 
-            // 停止前先通过 /pause 拒绝新请求并优雅归还显存；若有在途任务则拒绝强杀。
-            string unloadResult = Pause(expected);
-            if (unloadResult == "busy")
-                throw new InvalidOperationException("当前有推理任务正在执行，请等待任务完成后再停止");
+            // 若调用方尚未预先排空，停止前先通过 /pause 拒绝新请求并优雅归还显存；遇忙碌立即 /wake 撤销暂停。
+            if (!expected.Paused)
+            {
+                string unloadResult = Pause(expected);
+                if (unloadResult != "unloaded" && unloadResult != "not loaded")
+                {
+                    Resume(expected);
+                    throw unloadResult == "busy"
+                        ? (Exception)new InvalidOperationException("刚刚有新推理请求进入，已保持服务继续运行，请稍后重试")
+                        : new InvalidDataException("停止服务前未能确认显存卸载状态");
+                }
+            }
 
+            int currentSession = Process.GetCurrentProcess().SessionId;
             var engineChildren = new List<VerifiedProcess>();
             try
             {
@@ -578,10 +587,17 @@ namespace BasaltTray
                             try
                             {
                                 using (var cp = Process.GetProcessById(childPid))
-                                    engineChildren.Add(new VerifiedProcess(childPid, cp.StartTime.ToUniversalTime().Ticks));
+                                {
+                                    long childBorn = cp.StartTime.ToUniversalTime().Ticks;
+                                    if (cp.SessionId == currentSession && childBorn >= chain[0].BornTicks &&
+                                        (String.Equals(cp.MainModule.FileName, Paths.Engine, StringComparison.OrdinalIgnoreCase) ||
+                                         String.Equals(cp.MainModule.FileName, Paths.VisionEngine, StringComparison.OrdinalIgnoreCase)))
+                                        engineChildren.Add(new VerifiedProcess(childPid, childBorn));
+                                }
                             }
                             catch (ArgumentException) { }
                             catch (InvalidOperationException) { }
+                            catch (Win32Exception) { }
                         }
             }
             catch (ManagementException) { }

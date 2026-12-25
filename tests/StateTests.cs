@@ -15,7 +15,7 @@ namespace BasaltTray
             internal readonly LocalStore Store;
             internal long Time = 1100;
             internal Controller Engine;
-            internal bool Occupied, Refuse, FailPause, Stuck, TakeOver, DropNextRead;
+            internal bool Occupied, Refuse, FailPause, FailResume, Stuck, TakeOver, DropNextRead;
             internal int Pauses, Starts, Resumes, Unloads, Locks, Delays, Loads, Stops;
             internal string DiskVersion = "0.10.0";
             internal Action AfterLoad, AfterUnload, OnStart;
@@ -107,6 +107,7 @@ namespace BasaltTray
             public void Resume(Snapshot s)
             {
                 RequireLock(s); Resumes++;
+                if (FailResume) throw new IOException("恢复通信故障");
                 Data.Paused=false; Data.Loaded=!Data.Multiple;
             }
         }

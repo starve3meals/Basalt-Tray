@@ -489,6 +489,53 @@ namespace BasaltTray
             }
         }
 
+        // 停服前统一在控制器锁内排空显存：若恰逢新请求进入则优先唤醒恢复运行；若唤醒亦中断则持久化本机暂停凭据，杜绝沦为无主外部暂停。
+        private Snapshot DrainBeforeStop(Snapshot fresh)
+        {
+            if (fresh.Paused) return fresh;
+            store.VerifyWritable();
+            string res = api.Pause(fresh);
+            if (res == "unloaded" || res == "not loaded")
+            {
+                var paused = Recheck(fresh);
+                if (!paused.Online) return paused;
+                if (paused.Instance != fresh.Instance || !paused.Paused || paused.Held || paused.Active || paused.Loaded)
+                    throw new InvalidOperationException("停服排空期间服务状态发生变化，已取消停止");
+                return paused;
+            }
+            try
+            {
+                api.Resume(fresh);
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    var fallback = Recheck(fresh);
+                    if (fallback.Online && fallback.Instance == fresh.Instance && fallback.Paused && !fallback.Held)
+                    {
+                        store.Owner = new Claim {
+                            Instance = fallback.Instance,
+                            Since = seconds(),
+                            Pending = res == "busy" || fallback.Active || fallback.Loaded,
+                            Model = fallback.Model,
+                            Run = run,
+                            Requests = fallback.Requests,
+                            Last = fallback.Last,
+                            Admitted = fallback.InFlight,
+                            Attempts = 1,
+                            CheckAt = 0
+                        };
+                    }
+                }
+                catch (Exception) { }
+                throw;
+            }
+            if (res == "busy")
+                throw new InvalidOperationException("刚刚有新推理请求进入，已保持服务继续运行，请稍后重试");
+            throw new InvalidDataException("停止服务前未能确认显存卸载状态");
+        }
+
         private View StopOrRestart(View clicked, Snapshot first, View current)
         {
             bool restart = clicked.Action == ActionKind.Restart;
@@ -505,7 +552,8 @@ namespace BasaltTray
                 if (!freshView.CanManageService || fresh.Instance != first.Instance)
                     return freshView;
 
-                api.Stop(fresh);
+                Snapshot drained = DrainBeforeStop(fresh);
+                if (drained.Online) api.Stop(drained);
                 store.Owner = null;
                 observed = "";
                 nextStart = 0;
@@ -532,6 +580,8 @@ namespace BasaltTray
             string basaltRoot,
             string configPath,
             string toVersion,
+            int minDriver,
+            bool allowSameVersion,
             string stagingDir,
             Dictionary<string, string> stagedHashes,
             out string deferredReason)
@@ -575,13 +625,25 @@ namespace BasaltTray
                     return current;
                 }
 
+                // 在停服前完成版本防降级复核、本地存储可写检查与非破坏性环境预检，避免无谓中断在线服务。
                 string fromVersion = !String.IsNullOrEmpty(fresh.EngineVersion)
                     ? fresh.EngineVersion : api.InstalledVersion();
+                if (String.IsNullOrEmpty(fromVersion))
+                    throw new InvalidOperationException("无法核实当前已安装的 Basalt 版本，已阻止自动替换");
+                int cmp = ReleaseInstaller.CompareVersions(toVersion, fromVersion);
+                if (allowSameVersion ? cmp < 0 : cmp <= 0)
+                    throw new InvalidOperationException(cmp < 0
+                        ? "拒绝从当前版本 v" + fromVersion + " 降级至 v" + toVersion
+                        : "当前运行版本已是 v" + fromVersion + "，无需重复升级");
+                store.VerifyWritable();
+                ReleaseInstaller.PreflightEnvironment(env, basaltRoot, minDriver);
+
                 bool wasOnline = fresh.Online;
                 bool keepPaused = wasOnline && current.Mode == Mode.Paused && owner != null;
                 if (wasOnline)
                 {
-                    api.Stop(fresh);
+                    Snapshot drained = DrainBeforeStop(fresh);
+                    if (drained.Online) api.Stop(drained);
                     store.Owner = null;
                     observed = "";
                 }
@@ -595,6 +657,9 @@ namespace BasaltTray
                         if (res != "unloaded" && res != "not loaded" && res != "busy")
                             throw new InvalidDataException("恢复暂停状态未确认");
                         Snapshot pausedAck = api.Read();
+                        if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
+                            !pausedAck.Paused || pausedAck.Held)
+                            throw new InvalidDataException("暂停回执与新启动实例不一致");
                         store.Owner = new Claim {
                             Instance = pausedAck.Instance,
                             Since = seconds(),
@@ -610,35 +675,70 @@ namespace BasaltTray
                     }
                 };
 
-                ReleaseInstaller.ApplyStagedUpgrade(
-                    env,
-                    basaltRoot,
-                    configPath,
-                    store.DirectoryPath,
-                    fromVersion,
-                    toVersion,
-                    stagingDir,
-                    stagedHashes,
-                    () => {
-                        if (!wasOnline) return;
-                        nextStart = seconds() + 45;
-                        try { api.Start(); }
-                        finally { nextStart = 0; }
-                        Snapshot verify = api.Read();
-                        if (!verify.Online) throw new IOException("新版 Basalt 启动后未上线");
-                        if (!String.IsNullOrEmpty(verify.EngineVersion) &&
-                            ReleaseInstaller.CompareVersions(verify.EngineVersion, toVersion) != 0)
-                            throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
-                                "）与目标版本（" + toVersion + "）不一致");
-                        if (keepPaused) restorePauseIfNeeded();
-                    },
-                    () => {
-                        if (!wasOnline) return;
-                        nextStart = seconds() + 45;
-                        try { api.Start(); }
-                        finally { nextStart = 0; }
-                        if (keepPaused) restorePauseIfNeeded();
-                    });
+                Action startAndRestoreState = () => {
+                    if (!wasOnline) return;
+                    nextStart = seconds() + 45;
+                    try { api.Start(); }
+                    finally { nextStart = 0; }
+                    if (keepPaused) restorePauseIfNeeded();
+                };
+
+                bool enteredInstaller = false;
+                try
+                {
+                    ReleaseInstaller.ApplyStagedUpgrade(
+                        env,
+                        basaltRoot,
+                        configPath,
+                        store.DirectoryPath,
+                        fromVersion,
+                        toVersion,
+                        stagingDir,
+                        stagedHashes,
+                        () => {
+                            enteredInstaller = true;
+                            if (!wasOnline) return;
+                            nextStart = seconds() + 45;
+                            try { api.Start(); }
+                            finally { nextStart = 0; }
+                            Snapshot verify = api.Read();
+                            if (!verify.Online) throw new IOException("新版 Basalt 启动后未上线");
+                            if (!String.IsNullOrEmpty(verify.EngineVersion) &&
+                                ReleaseInstaller.CompareVersions(verify.EngineVersion, toVersion) != 0)
+                                throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
+                                    "）与目标版本（" + toVersion + "）不一致");
+                            if (keepPaused) restorePauseIfNeeded();
+                        },
+                        () => {
+                            enteredInstaller = true;
+                            Snapshot live = api.Read();
+                            if (live.Online)
+                            {
+                                try { api.Pause(live); live = api.Read(); }
+                                catch (Exception) { }
+                                if (live.Online) api.Stop(live);
+                            }
+                            store.Owner = null;
+                        },
+                        () => {
+                            enteredInstaller = true;
+                            startAndRestoreState();
+                        });
+                }
+                catch
+                {
+                    // 若在备份创建前（尚未改写目标树）即发生异常，ApplyStagedUpgrade 未触发内部回滚，此处直接恢复原服务与暂停态。
+                    if (!enteredInstaller && wasOnline)
+                    {
+                        try
+                        {
+                            Snapshot probe = api.Read();
+                            if (!probe.Online) startAndRestoreState();
+                        }
+                        catch (Exception) { }
+                    }
+                    throw;
+                }
 
                 knownVersion = toVersion;
                 Snapshot finalSnap = api.Read();

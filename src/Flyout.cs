@@ -34,6 +34,8 @@ namespace BasaltTray
         private ActionKind shownAction;
         private string shownTarget;
         private UpdateStatus upgrade = new UpdateStatus();
+        private UpdatePhase lastPromptedPhase = UpdatePhase.Idle;
+        private string lastPromptedMessage = "";
         private bool asking, modalOpen;
         private Drawer activeDrawer = Drawer.None;
         private bool Browsing { get { return modelOptions.Visibility == Visibility.Visible; } }
@@ -355,16 +357,28 @@ namespace BasaltTray
             }
         }
 
-        /// <summary>刷新升级手风琴面板与版本状态标签。</summary>
+        /// <summary>刷新升级手风琴面板与版本状态标签；仅在进入需要提示的新状态时自动展开一次，不重弹已被用户收起的面板。</summary>
         internal void UpdateUpgrade(UpdateStatus state)
         {
             upgrade = state != null ? state.Clone() : new UpdateStatus();
-            if (upgrade.Phase == UpdatePhase.Available || upgrade.Phase == UpdatePhase.NeedTrustConfirm ||
-                upgrade.Phase == UpdatePhase.ReadyToApply || upgrade.Phase == UpdatePhase.Failed)
+            bool shouldPrompt = upgrade.Phase == UpdatePhase.NeedTrustConfirm ||
+                upgrade.Phase == UpdatePhase.ReadyToApply || upgrade.Phase == UpdatePhase.Failed;
+            if (shouldPrompt)
             {
-                if (!asking && !Browsing && Window.IsVisible && activeDrawer == Drawer.None &&
-                    upgrade.Phase != UpdatePhase.Available)
-                    SetDrawer(Drawer.Update);
+                bool isNewPrompt = upgrade.Phase != lastPromptedPhase ||
+                    !String.Equals(upgrade.Message, lastPromptedMessage, StringComparison.Ordinal);
+                if (isNewPrompt)
+                {
+                    lastPromptedPhase = upgrade.Phase;
+                    lastPromptedMessage = upgrade.Message ?? "";
+                    if (!asking && !Browsing && Window.IsVisible && activeDrawer == Drawer.None)
+                        SetDrawer(Drawer.Update);
+                }
+            }
+            else
+            {
+                lastPromptedPhase = UpdatePhase.Idle;
+                lastPromptedMessage = "";
             }
             RenderMaintenance(shownAction != ActionKind.None);
         }
