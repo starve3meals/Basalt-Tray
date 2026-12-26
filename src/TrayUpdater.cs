@@ -87,6 +87,8 @@ namespace BasaltTray
         private readonly string currentExePath;
         private readonly string userOpenCodePluginPath;
         private readonly Func<string, string, bool> relauncher;
+        private readonly Func<string> acquireCommitGate;
+        private readonly Action releaseCommitGate;
         private readonly object sync = new object();
         private CancellationTokenSource cts;
         private long generation;
@@ -100,7 +102,9 @@ namespace BasaltTray
             string currentVersion,
             string currentExePath,
             string userOpenCodePluginPath = null,
-            Func<string, string, bool> relauncher = null)
+            Func<string, string, bool> relauncher = null,
+            Func<string> acquireCommitGate = null,
+            Action releaseCommitGate = null)
         {
             this.env = env;
             this.storeDir = storeDir;
@@ -117,6 +121,8 @@ namespace BasaltTray
                     : Path.Combine(profile, @".config\opencode\plugins\basalt-tray.js");
             }
             this.relauncher = relauncher ?? DefaultRelaunch;
+            this.acquireCommitGate = acquireCommitGate;
+            this.releaseCommitGate = releaseCommitGate;
             status = new TrayUpdateStatus { CurrentVersion = this.currentVersion };
         }
 
@@ -672,6 +678,7 @@ namespace BasaltTray
                 string stageRoot = Path.Combine(storeDir, "tray-staging");
                 string zipPath = Path.Combine(stageRoot, "BasaltTray-v" + candidate.Version + "-" + opTag + ".zip");
                 string unpackDir = Path.Combine(stageRoot, "v" + candidate.Version + "-" + opTag);
+                bool gateAcquired = false;
                 try
                 {
                     env.DownloadFile(candidate.DownloadUrl, zipPath, candidate.Size, pct => {
@@ -689,12 +696,46 @@ namespace BasaltTray
                         zipPath, candidate.Sha256, candidate.Version, unpackDir, token, true);
                     if (File.Exists(zipPath)) { try { File.Delete(zipPath); } catch (IOException) { } }
 
+                    lock (sync)
+                    {
+                        if (generation != myGen)
+                        {
+                            try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); }
+                            catch (IOException) { }
+                            return;
+                        }
+                    }
+
+                    if (acquireCommitGate != null)
+                    {
+                        string busyReason = acquireCommitGate();
+                        if (!String.IsNullOrEmpty(busyReason))
+                        {
+                            try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); }
+                            catch (IOException) { }
+                            PublishIfCurrent(myGen, s => {
+                                s.Phase = TrayUpdatePhase.Available;
+                                s.Percent = 0;
+                                s.Candidate = candidate;
+                                s.Message = busyReason;
+                            });
+                            return;
+                        }
+                        gateAcquired = true;
+                    }
+
                     bool canApply = PublishIfCurrent(myGen, s => {
                         s.Phase = TrayUpdatePhase.Applying;
                         s.Percent = 100;
                         s.Message = "正在热替换托盘并无缝重启至 v" + candidate.Version + "…";
                     });
-                    if (!canApply) return;
+                    if (!canApply)
+                    {
+                        if (gateAcquired && releaseCommitGate != null) { gateAcquired = false; releaseCommitGate(); }
+                        try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); }
+                        catch (IOException) { }
+                        return;
+                    }
 
                     ApplyStagedBundleAndRelaunch(bundle, currentExePath, userOpenCodePluginPath, relauncher);
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); }
@@ -705,11 +746,13 @@ namespace BasaltTray
                 }
                 catch (OperationCanceledException)
                 {
+                    if (gateAcquired && releaseCommitGate != null) releaseCommitGate();
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch (IOException) { }
                 }
                 catch (Exception ex)
                 {
+                    if (gateAcquired && releaseCommitGate != null) releaseCommitGate();
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch (IOException) { }
                     PublishIfCurrent(myGen, s => {

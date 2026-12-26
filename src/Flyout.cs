@@ -416,10 +416,32 @@ namespace BasaltTray
             }
         }
 
+        private bool IsTraySelfTransitioning
+        {
+            get
+            {
+                return trayUpgrade != null && (trayUpgrade.Phase == TrayUpdatePhase.Downloading ||
+                    trayUpgrade.Phase == TrayUpdatePhase.Applying);
+            }
+        }
+
         /// <summary>刷新页脚微胶囊版本号标签及原位紧凑托盘自更新条。</summary>
         internal void UpdateTraySelf(TrayUpdateStatus state)
         {
             trayUpgrade = state != null ? state.Clone() : new TrayUpdateStatus();
+            if (shown != null)
+            {
+                bool work = shownAction != ActionKind.None;
+                ShowAction(shown, shownAction);
+                DisplayModels(shown, work);
+                RenderMaintenance(work);
+                bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+                    IsTraySelfTransitioning;
+                open.IsEnabled = !work && !busyApplying && shown.Data.Online;
+                startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
+                quit.IsEnabled = !work && !busyApplying &&
+                    (shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
+            }
             RenderTrayUpdate();
         }
 
@@ -486,7 +508,7 @@ namespace BasaltTray
             badge.SetResourceReference(TextBlock.ForegroundProperty, badgeColor);
 
             bool engineTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
-                shownAction == ActionKind.ApplyUpdate || shownAction == ActionKind.RollbackUpdate;
+                shownAction != ActionKind.None;
             trayUpdateBtn.IsEnabled = !engineTransition && trayUpgrade.Phase != TrayUpdatePhase.Checking &&
                 trayUpgrade.Phase != TrayUpdatePhase.Downloading && trayUpgrade.Phase != TrayUpdatePhase.Applying;
             string btnA11y = "Basalt Tray v" + curVer + (badgeText.Length > 0 ? " " + badgeText : "，点击检查托盘更新");
@@ -531,13 +553,15 @@ namespace BasaltTray
                 lastPromptedMessage = "";
             }
             RenderMaintenance(shownAction != ActionKind.None);
+            RenderTrayUpdate();
         }
 
         private void RenderMaintenance(bool work)
         {
             var d = shown == null ? new Snapshot() : shown.Data;
-            bool transitioning = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+            bool engineTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
                 shownAction == ActionKind.ApplyUpdate || shownAction == ActionKind.RollbackUpdate;
+            bool transitioning = engineTransition || IsTraySelfTransitioning;
             bool canManage = shown != null && shown.CanManageService && !work && !asking && !transitioning;
             serviceMenu.IsEnabled = canManage;
             restartService.IsEnabled = canManage;
@@ -667,9 +691,9 @@ namespace BasaltTray
                 upgrade.Phase == UpdatePhase.Failed || upgrade.Phase == UpdatePhase.NeedTrustConfirm ||
                 upgrade.Phase == UpdatePhase.ConfirmingRollback ? "Caution" : "Muted");
 
-            bool showProgress = upgrade.Phase == UpdatePhase.Preparing || transitioning;
+            bool showProgress = upgrade.Phase == UpdatePhase.Preparing || engineTransition;
             Part<Grid>("UpdateProgressRail").Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
-            int pct = transitioning ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
+            int pct = engineTransition ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
             Part<Border>("UpdateProgressBar").Width = 298.0 * (pct / 100.0);
 
             string primaryText = "检查更新";
@@ -695,7 +719,7 @@ namespace BasaltTray
                     break;
                 case UpdatePhase.ReadyToApply:
                     primaryText = "应用 v" + upgrade.TargetVersion;
-                    primaryEnabled = !work && !asking && shown != null && shown.CanApplyUpdate;
+                    primaryEnabled = !work && !asking && !transitioning && shown != null && shown.CanApplyUpdate;
                     primaryAccent = primaryEnabled;
                     break;
                 case UpdatePhase.Applying:
@@ -704,7 +728,7 @@ namespace BasaltTray
                     break;
                 case UpdatePhase.ConfirmingRollback:
                     primaryText = "确认回滚";
-                    primaryEnabled = !work && !asking && shown != null && shown.CanApplyUpdate;
+                    primaryEnabled = !work && !asking && !transitioning && shown != null && shown.CanApplyUpdate;
                     primaryAccent = primaryEnabled;
                     break;
                 case UpdatePhase.RollingBack:
@@ -895,7 +919,8 @@ namespace BasaltTray
         private void DisplayModels(View v, bool work)
         {
             var d = v.Data;
-            bool available = (v.Mode == Mode.Ready || v.Mode == Mode.Cold) && !work && !asking && !d.Active && !d.Paused;
+            bool available = (v.Mode == Mode.Ready || v.Mode == Mode.Cold) && !work && !asking &&
+                !IsTraySelfTransitioning && !d.Active && !d.Paused;
             bool single = d.Models.Length == 1 && d.CanChoose(d.Model) && available;
             modelMenu.IsEnabled = available && (d.Multiple || single);
             if (Browsing && (!modelMenu.IsEnabled || !d.Multiple)) ExpandModels(false);
@@ -1078,7 +1103,8 @@ namespace BasaltTray
                     }
                     break;
             }
-            bool busyTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack;
+            bool busyTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+                IsTraySelfTransitioning;
             bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking && !busyTransition;
             bool accent = enabled && (v.Action == ActionKind.Resume || v.Action == ActionKind.Start);
             primary.IsEnabled = enabled;
@@ -1171,7 +1197,7 @@ namespace BasaltTray
             AutomationProperties.SetName(quit,quitLabel);
             Note("");
             bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
-                trayUpgrade.Phase == TrayUpdatePhase.Applying;
+                IsTraySelfTransitioning;
             open.IsEnabled = !work && !busyApplying && d.Online;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
             quit.IsEnabled = !work && !busyApplying && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);

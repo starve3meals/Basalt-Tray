@@ -162,7 +162,7 @@ namespace BasaltTray
         private View queued;
         private Flyout menu;
         private TrayIcon tray;
-        private bool working, exiting, applyQueued;
+        private bool working, exiting, applyQueued, selfUpdating;
         private ActionKind acting;
         private string selection;
         private long closedAt = -500;
@@ -226,9 +226,40 @@ namespace BasaltTray
             updater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshUpgradeUi));
             updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(() => RequestApplyUpdate(true)));
             trayUpdater = new TraySelfUpdater(updateEnv, Paths.Home,
-                TraySelfUpdater.CurrentAssemblyDisplayVersion(), Assembly.GetExecutingAssembly().Location);
+                TraySelfUpdater.CurrentAssemblyDisplayVersion(), Assembly.GetExecutingAssembly().Location,
+                null, null,
+                () => (string)Dispatcher.Invoke(new Func<string>(TryAcquireSelfUpdateGate)),
+                () => Dispatcher.BeginInvoke(new Action(ReleaseSelfUpdateGate)));
             trayUpdater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshTraySelfUi));
             trayUpdater.RelaunchReady += () => Dispatcher.BeginInvoke(new Action(CompleteSelfRelaunchExit));
+        }
+
+        private bool IsTraySelfBusy()
+        {
+            if (selfUpdating || trayUpdater == null) return selfUpdating;
+            var phase = trayUpdater.Snapshot().Phase;
+            return phase == TrayUpdatePhase.Downloading || phase == TrayUpdatePhase.Applying;
+        }
+
+        private string TryAcquireSelfUpdateGate()
+        {
+            if (exiting || selfUpdating) return "托盘正在退出，请稍候";
+            var up = updater.Snapshot(current.Data.EngineVersion);
+            if (working || acting != ActionKind.None || queued != null ||
+                up.Phase == UpdatePhase.Applying || up.Phase == UpdatePhase.RollingBack)
+                return "引擎正在执行操作，请待完成后再点击立即更新";
+            selfUpdating = true;
+            timer.Stop();
+            if (menu != null && menu.Window.IsVisible) Paint();
+            return null;
+        }
+
+        private void ReleaseSelfUpdateGate()
+        {
+            selfUpdating = false;
+            if (exiting) return;
+            if (menu != null && menu.Window.IsVisible) Paint();
+            ScheduleNextPoll();
         }
 
         protected override void OnStartup(StartupEventArgs e)
@@ -248,7 +279,7 @@ namespace BasaltTray
                 }, null, -1, false);
             timer.Tick += delegate {
                 timer.Stop();
-                if (!working && !exiting) Begin(null, false);
+                if (!working && !exiting && !selfUpdating) Begin(null, false);
             };
             Begin(null,login);
             if (show) OpenNearClock();
@@ -256,7 +287,7 @@ namespace BasaltTray
 
         private void ScheduleNextPoll()
         {
-            if (exiting || working) return;
+            if (exiting || selfUpdating || working) return;
             timer.Stop();
             bool visible = menu != null && menu.Window.IsVisible;
             bool fast = visible || current.Mode == Mode.Draining || current.Mode == Mode.Starting;
@@ -305,15 +336,17 @@ namespace BasaltTray
 
         private void RequestApplyUpdate(bool autoTriggered)
         {
-            if (exiting) return;
+            if (exiting || selfUpdating) return;
             var snap = updater.Snapshot(current.Data.EngineVersion);
             if (snap.Phase != UpdatePhase.ReadyToApply || String.IsNullOrEmpty(snap.StagedDir))
                 return;
-            // 严禁覆盖用户正在执行或已排队的控制意图，保持 ReadyToApply 供当前操作结束后一键应用。
-            if (acting != ActionKind.None || queued != null)
+            // 严禁覆盖用户正在执行或已排队的控制意图，或与在途托盘热自更新交叠退出。
+            if (acting != ActionKind.None || queued != null || IsTraySelfBusy())
             {
                 if (autoTriggered)
-                    updater.MarkDeferredBusy("等待当前操作完成后可点击应用");
+                    updater.MarkDeferredBusy(IsTraySelfBusy()
+                        ? "请等待托盘热更新完成后点击应用"
+                        : "等待当前操作完成后可点击应用");
                 return;
             }
             if (!current.CanApplyUpdate)
@@ -337,13 +370,15 @@ namespace BasaltTray
 
         private void RequestRollback()
         {
-            if (exiting) return;
+            if (exiting || selfUpdating) return;
             var snap = updater.Snapshot(current.Data.EngineVersion);
             if (snap.Phase != UpdatePhase.ConfirmingRollback || String.IsNullOrEmpty(snap.RollbackBackupDir))
                 return;
-            if (acting != ActionKind.None || queued != null)
+            if (acting != ActionKind.None || queued != null || IsTraySelfBusy())
             {
-                updater.MarkRollbackDeferred("等待当前操作完成后可再次确认");
+                updater.MarkRollbackDeferred(IsTraySelfBusy()
+                    ? "请等待托盘热更新完成后再次确认"
+                    : "等待当前操作完成后可再次确认");
                 return;
             }
             if (!current.CanApplyUpdate)
@@ -372,7 +407,8 @@ namespace BasaltTray
             {
                 menu = new Flyout();
                 menu.Execute += action => {
-                    if (acting != ActionKind.None || action.Action == ActionKind.None) return;
+                    if (selfUpdating || IsTraySelfBusy() || acting != ActionKind.None || action.Action == ActionKind.None)
+                        return;
                     banner.OnActionDispatched();
                     acting = action.Action;
                     selection = action.Target;
@@ -410,15 +446,26 @@ namespace BasaltTray
                 menu.ConfirmRollback += () => RequestRollback();
                 menu.SelectLocalUpdate += path => updater.SelectLocalArchive(path, current.Data.EngineVersion);
                 menu.CheckTrayUpdate += () => trayUpdater.BeginCheck();
-                menu.ApplyTrayUpdate += () => trayUpdater.BeginDownloadAndApply();
+                menu.ApplyTrayUpdate += delegate {
+                    var up = updater.Snapshot(current.Data.EngineVersion);
+                    if (selfUpdating || acting != ActionKind.None || queued != null ||
+                        up.Phase == UpdatePhase.Applying || up.Phase == UpdatePhase.RollingBack)
+                    {
+                        Warn("请等待当前引擎操作完成后再更新托盘。", ErrorCode.TraySelfUpdateFault, null);
+                        return;
+                    }
+                    trayUpdater.BeginDownloadAndApply();
+                };
                 menu.DismissTrayUpdate += () => trayUpdater.Dismiss();
                 menu.Panel += delegate {
-                    if (acting != ActionKind.None) return;
+                    if (selfUpdating || IsTraySelfBusy() || acting != ActionKind.None) return;
                     panelQueued = true;
                     if (!working) Begin(null,false);
                 };
                 menu.Closed += delegate { panelQueued=false; closedAt = clock.ElapsedMilliseconds; ScheduleNextPoll(); };
-                menu.Exit += delegate { if (acting == ActionKind.None) Shutdown(); };
+                menu.Exit += delegate {
+                    if (!selfUpdating && !IsTraySelfBusy() && acting == ActionKind.None) Shutdown();
+                };
             }
             menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
             Paint();
@@ -477,7 +524,7 @@ namespace BasaltTray
         // 始终只有一次后台调用。轮询期间点击的意图保留，执行前仍需再验实例与归属。
         private void Begin(View click, bool atLogin)
         {
-            if (exiting) return;
+            if (exiting || selfUpdating) return;
             timer.Stop();
             working = true;
             if (atLogin) acting = ActionKind.Start;

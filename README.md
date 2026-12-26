@@ -12,7 +12,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Runtime](https://img.shields.io/badge/.NET%20Framework-4.8%20Built--in-512BD4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Dependencies](https://img.shields.io/badge/NuGet%20Dependencies-0-16a34a?style=flat-square)](./build.ps1)
-[![Crypto](https://img.shields.io/badge/Security-Ed25519%20%2B%20BLAKE2b%20%2B%20SHA256-d97706?style=flat-square)](./src/Minisign.cs)
+[![Crypto](https://img.shields.io/badge/Security-Ed25519%20%2B%20BLAKE2b%20%2B%20SHA256-d97706?style=flat-square)](./src/Crypto.cs)
 [![License](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](./LICENSE)
 
 **简体中文** · [English](./README.en.md)
@@ -66,12 +66,12 @@
 
 ```mermaid
 flowchart LR
-    OC["OpenCode CLI\n(basalt-tray.js 跟随路由)"] -- "只读订阅 models.json" --> Store[("%LOCALAPPDATA%\\BasaltTray\n偏好 · 选模清单 · 状态标记")]
-    Tray["Basalt Tray\n(原生 WPF 托盘管家)"] -- "原子写入选模与遥测" --> Store
-    OC -- "OpenAI 兼容推理 (:17891/v1)" --> Engine["Basalt 本地推理引擎\n(API 端口 + 回环 web-port)"]
-    Tray -- "身份防伪核验 · /v1/status\n/v1/load · /v1/unload · /pause · /wake" --> Engine
-    Comfy["ComfyUI-MCP\n(单卡生图工作流)"] -. "Global GPU Mutex &\ngpu-reservation.json" .- Tray
-    GH["GitHub Official Releases\n(Basalt & Basalt-Tray)"] -- "HTTPS + Minisign Ed25519\n+ 单句柄 SHA-256" --> Tray
+    OC["OpenCode CLI<br/>(basalt-tray.js 跟随路由)"] -- "只读订阅 models.json" --> Store[("%LOCALAPPDATA%\BasaltTray<br/>偏好 · 选模清单 · 状态标记")]
+    Tray["Basalt Tray<br/>(原生 WPF 托盘管家)"] -- "原子写入选模与遥测" --> Store
+    OC -- "OpenAI 兼容推理 (:17891/v1)" --> Engine["Basalt 本地推理引擎<br/>(API 端口 + 回环 web-port)"]
+    Tray -- "身份防伪核验 · /v1/status<br/>/v1/load · /v1/unload · /pause · /wake" --> Engine
+    Comfy["ComfyUI-MCP<br/>(单卡生图工作流)"] -. "Local GPU Mutex &<br/>gpu-reservation.json" .- Tray
+    GH["GitHub Official Releases<br/>(Basalt & Basalt-Tray)"] -- "HTTPS + Minisign Ed25519<br/>+ 单句柄 SHA-256" --> Tray
 ```
 
 ```mermaid
@@ -137,7 +137,7 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
 | Basalt 根目录 | `D:\Basalt` | 自动定位 `bin\basalt.exe`、`basalt_config.json`、`models\` 与 `backups\` |
 | 服务监听端口 | `17891` | 主推理与状态端口；若配置了独立回环 `web-port` 将自动按 PID 发现 |
 | ComfyUI 交接文件 | `D:\ComfyUI-MCP\state\gpu-reservation.json` | 可选；未安装 ComfyUI-MCP 时自动跳过交接检测 |
-| GPU 互斥锁名 | `Global\ComfyUI_MCP_GPU_Lock` | 引擎升级切换与显存控制前遵循的跨进程锁 |
+| GPU 互斥锁名 | `Local\ComfyUI_MCP_31bb_gpu` | 引擎升级切换与显存控制前遵循的本会话跨进程锁（仅接受 `Local\` 前缀） |
 | 托盘本地状态目录 | `%LOCALAPPDATA%\BasaltTray` | 存放偏好设置、`paths.json`、`models.json`、可选 `api-key.txt` 与诊断摘要 |
 
 ### 自定义安装路径（`paths.json` 或环境变量）
@@ -150,13 +150,13 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API 端口（1 ~ 65535）
   "port": 17891,
-  // 可选：ComfyUI-MCP 显卡交接状态文件与互斥锁名称
+  // 可选：ComfyUI-MCP 显卡交接状态文件与本会话 Local\ 互斥锁名称
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",
-  "gpuLockName": "Global\\ComfyUI_MCP_GPU_Lock"
+  "gpuLockName": "Local\\ComfyUI_MCP_31bb_gpu"
 }
 ```
 
-亦可通过环境变量覆盖（优先级：**环境变量 ＞ `paths.json` ＞ 默认值**）：
+亦可通过环境变量提供环境级配置（优先级：**`paths.json` ＞ 环境变量 ＞ 默认值**）：
 - `BASALT_ROOT`：覆盖 `basaltRoot`
 - `BASALT_PORT`：覆盖 `port`
 - `COMFYUI_MCP_HANDOFF`：覆盖 `handoffPath`

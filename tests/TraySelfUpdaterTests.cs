@@ -169,6 +169,105 @@ namespace BasaltTray
             Check(!File.Exists(targetExe + ".old") && !File.Exists(targetCfg + ".old") &&
                 File.ReadAllText(targetExe) == "NEW-TRAY-EXE-1.5.0",
                 "新实例启动后自动清理遗留的 .old 二进制与配置备份");
+
+            // 后台提交期双向互锁测试（HIGH-1）：宿主执行引擎操作期间阻止替换退出，拉起异常时可靠释放提交门禁
+            string emitDir = Path.Combine(sandbox, "emit-pe");
+            Directory.CreateDirectory(emitDir);
+            var asmName = new System.Reflection.AssemblyName("BasaltTray") { Version = new Version(1, 5, 0, 0) };
+            var asmBuilder = AppDomain.CurrentDomain.DefineDynamicAssembly(
+                asmName, System.Reflection.Emit.AssemblyBuilderAccess.Save, emitDir);
+            asmBuilder.DefineDynamicModule("BasaltTray.exe", "BasaltTray.exe");
+            asmBuilder.Save("BasaltTray.exe");
+            string emittedPe = Path.Combine(emitDir, "BasaltTray.exe");
+
+            string realZip = Path.Combine(sandbox, "BasaltTray-v1.5.0-pe.zip");
+            WriteRawZip(realZip, new Dictionary<string, byte[]> {
+                { "BasaltTray.exe", File.ReadAllBytes(emittedPe) }
+            });
+            byte[] realZipBytes = File.ReadAllBytes(realZip);
+            string realZipSha = ComputeSha256Lower(realZipBytes);
+            string realMf = "{\"schema\":1,\"product\":\"BasaltTray\",\"version\":\"1.5.0\",\"tag\":\"v1.5.0\"," +
+                "\"asset\":{\"name\":\"BasaltTray-v1.5.0-windows-x64.zip\",\"size\":" + realZipBytes.Length +
+                ",\"sha256\":\"" + realZipSha + "\"}}";
+            var stubEnv = new StubTrayUpdateEnv(Encoding.UTF8.GetBytes(realMf), realZipBytes);
+
+            string gatedExe = Path.Combine(sandbox, "gated", "BasaltTray.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(gatedExe));
+            File.WriteAllText(gatedExe, "RUNNING-1.4.0");
+            bool hostBusy = true;
+            int gateAcquires = 0, gateReleases = 0, relaunches = 0;
+            bool allowRelaunch = false;
+            var doneEvent = new ManualResetEventSlim(false);
+            using (var coord = new TraySelfUpdater(
+                stubEnv,
+                Path.Combine(sandbox, "store"),
+                "1.4.0",
+                gatedExe,
+                "",
+                (exe, arg) => { relaunches++; return allowRelaunch; },
+                () => {
+                    gateAcquires++;
+                    return hostBusy ? "引擎正在执行操作，请待完成后再点击立即更新" : null;
+                },
+                () => { gateReleases++; }))
+            {
+                coord.RelaunchReady += () => doneEvent.Set();
+                coord.BeginCheck();
+                WaitTrayPhase(coord, TrayUpdatePhase.Available);
+
+                // 情况 A：宿主正忙（如引擎正在升级），下载校验后提交门禁拦截，绝不改写二进制亦不退出
+                coord.BeginDownloadAndApply();
+                WaitTrayPhase(coord, TrayUpdatePhase.Available, "引擎正在执行操作");
+                Check(gateAcquires == 1 && gateReleases == 0 && relaunches == 0 &&
+                    !doneEvent.IsSet && File.ReadAllText(gatedExe) == "RUNNING-1.4.0" &&
+                    coord.Snapshot().Candidate != null,
+                    "宿主忙碌时托盘热更新在提交门禁处安全退回待更新态，绝不腰斩在途引擎操作");
+
+                // 情况 B：宿主空闲获取门禁成功，但拉起接力进程失败 -> 无损回滚且必调 releaseCommitGate 解锁宿主
+                hostBusy = false;
+                allowRelaunch = false;
+                coord.BeginDownloadAndApply();
+                WaitTrayPhase(coord, TrayUpdatePhase.Failed);
+                Check(gateAcquires == 2 && gateReleases == 1 && relaunches == 1 &&
+                    !doneEvent.IsSet && File.ReadAllText(gatedExe) == "RUNNING-1.4.0",
+                    "提交期拉起接力进程失败时原二进制无损回滚且可靠释放宿主提交门禁");
+            }
+        }
+
+        private static void WaitTrayPhase(TraySelfUpdater coord, TrayUpdatePhase expected, string msgContains = null)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 4000)
+            {
+                var s = coord.Snapshot();
+                if (s.Phase == expected && (msgContains == null || (s.Message != null && s.Message.Contains(msgContains))))
+                    return;
+                Thread.Sleep(15);
+            }
+            throw new InvalidOperationException("等待托盘自更新状态超时：" + expected + "（当前：" + coord.Snapshot().Phase + "）");
+        }
+
+        private sealed class StubTrayUpdateEnv : IUpdateEnv
+        {
+            private readonly byte[] manifest;
+            private readonly byte[] archive;
+            internal StubTrayUpdateEnv(byte[] manifest, byte[] archive)
+            {
+                this.manifest = manifest;
+                this.archive = archive;
+            }
+            public byte[] FetchSmall(string url, int maxBytes, CancellationToken cancel) { return manifest; }
+            public void DownloadFile(string url, string destinationPath, long expectedBytes, Action<int> progress, CancellationToken cancel)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destinationPath));
+                File.WriteAllBytes(destinationPath, archive);
+                if (progress != null) progress(100);
+            }
+            public int? ReadNvidiaDriverMajor() { return 580; }
+            public string FindUvExecutable() { return @"C:\uv\uv.exe"; }
+            public long GetAvailableFreeBytes(string directory) { return 10L << 30; }
+            public void RunChecked(string exe, string arguments, string workingDirectory, int timeoutMs, string stepLabel) { }
+            public string ReadBinaryVersion(string engineExe, string workingDirectory) { return "0.11.0"; }
         }
 
         private static void TraySelfUpdateFlyoutScenarios()
@@ -240,6 +339,39 @@ namespace BasaltTray
                 Click(f.Part<Button>("TrayUpdateAction"));
                 Check(trayApplies == 1, "点击立即更新触发托盘热更新流程");
 
+                // 双向 UI 互锁断言：托盘热更新下载期间禁用引擎切换/回滚/服务管理；引擎切换期间禁用托盘立即更新
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.10.0", TargetVersion = "0.11.0",
+                    Phase = UpdatePhase.ReadyToApply, StagedDir = @"D:\Basalt\staged"
+                });
+                f.UpdateTraySelf(new TrayUpdateStatus {
+                    CurrentVersion = "1.4.0", TargetVersion = "1.5.0",
+                    Phase = TrayUpdatePhase.Downloading, Percent = 45, Message = "正在下载托盘 v1.5.0 · 45%"
+                });
+                win.UpdateLayout();
+                Check(!f.Part<Button>("UpdatePrimary").IsEnabled &&
+                    !f.Part<Button>("ServiceMenu").IsEnabled &&
+                    !f.Part<Button>("Primary").IsEnabled &&
+                    !f.Part<Button>("Quit").IsEnabled,
+                    "托盘热更新下载期间自动灰置引擎升级应用、服务管理与主操作按钮");
+
+                f.UpdateTraySelf(new TrayUpdateStatus {
+                    CurrentVersion = "1.4.0", TargetVersion = "1.5.0",
+                    Phase = TrayUpdatePhase.Available, Message = "发现托盘新版本 v1.5.0 · 98 KB\n热更新全程不中断模型服务"
+                });
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.10.0", TargetVersion = "0.11.0", Phase = UpdatePhase.Applying
+                });
+                win.UpdateLayout();
+                Check(!f.Part<Button>("TrayUpdateAction").IsEnabled && !f.Part<Button>("TrayUpdateBtn").IsEnabled,
+                    "引擎停机升级期间自动灰置托盘自更新触发按钮");
+
+                f.UpdateUpgrade(new UpdateStatus { InstalledVersion = "0.11.0", Phase = UpdatePhase.Idle });
+                win.UpdateLayout();
+
+                // ReadyToApply 自动展开了引擎更新抽屉：首次 Esc 先收起抽屉，再次 Esc 收起页脚自更新条并归还焦点
+                if (f.Part<Border>("UpdateBox").IsVisible)
+                    PressEscape(win);
                 PressEscape(win);
                 win.UpdateLayout();
                 Check(!f.Part<Border>("TrayUpdateBar").IsVisible && trayDismisses == 1 &&

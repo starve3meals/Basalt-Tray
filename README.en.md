@@ -12,7 +12,7 @@ On-Demand VRAM Residency · ComfyUI GPU Handoff · Minisign-Verified Atomic Upgr
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Runtime](https://img.shields.io/badge/.NET%20Framework-4.8%20Built--in-512BD4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Dependencies](https://img.shields.io/badge/NuGet%20Dependencies-0-16a34a?style=flat-square)](./build.ps1)
-[![Crypto](https://img.shields.io/badge/Security-Ed25519%20%2B%20BLAKE2b%20%2B%20SHA256-d97706?style=flat-square)](./src/Minisign.cs)
+[![Crypto](https://img.shields.io/badge/Security-Ed25519%20%2B%20BLAKE2b%20%2B%20SHA256-d97706?style=flat-square)](./src/Crypto.cs)
 [![License](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](./LICENSE)
 
 [简体中文](./README.md) · **English**
@@ -49,7 +49,7 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 
 ### 3. Process Identity Anti-Spoofing & ComfyUI GPU Handoff
 - **Kernel-Level Endpoint Verification**: Verifies executable path, process creation timestamp, `/v1/status` instance token, and same-PID loopback `web-port` listeners via `GetExtendedTcpTable` before issuing any control request (with built-in support for `//` JSONC comments and local `--api-key` / `--api-key-file` auth).
-- **Cooperative Single-GPU Handoff**: Integrates natively with the `ComfyUI-MCP` global GPU mutex and `gpu-reservation.json` reservation protocol—stepping aside cleanly during image/video generation and supporting safe manual takeover when paused by external tools once the GPU lock is free.
+- **Cooperative Single-GPU Handoff**: Integrates natively with the `ComfyUI-MCP` local session GPU mutex and `gpu-reservation.json` reservation protocol—stepping aside cleanly during image/video generation and supporting safe manual takeover when paused by external tools once the GPU lock is free.
 
 ### 4. Built-in Minisign Cryptography, Atomic Engine Rollback & Seamless Tray Self-Update
 - **Cryptographically Verified Engine Upgrades**: Includes a self-contained C# implementation of `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512` (Minisign) pinned to the official Basalt release public key, combined with single-handle `SHA-256` verification and pre-flight checks for NVIDIA driver major version, `uv.exe`, and disk space.
@@ -66,12 +66,12 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 
 ```mermaid
 flowchart LR
-    OC["OpenCode CLI\n(basalt-tray.js Router)"] -- "Read-only models.json" --> Store[("%LOCALAPPDATA%\\BasaltTray\nPrefs · Catalog · State")]
-    Tray["Basalt Tray\n(Native WPF Supervisor)"] -- "Atomic Catalog & Telemetry" --> Store
-    OC -- "OpenAI API (:17891/v1)" --> Engine["Basalt Inference Engine\n(API Port + Loopback web-port)"]
-    Tray -- "Verified PID · /v1/status\n/v1/load · /v1/unload · /pause · /wake" --> Engine
-    Comfy["ComfyUI-MCP\n(GPU Workflow)"] -. "Global GPU Mutex &\ngpu-reservation.json" .- Tray
-    GH["GitHub Official Releases\n(Basalt & Basalt-Tray)"] -- "HTTPS + Minisign Ed25519\n+ Single-Handle SHA-256" --> Tray
+    OC["OpenCode CLI<br/>(basalt-tray.js Router)"] -- "Read-only models.json" --> Store[("%LOCALAPPDATA%\BasaltTray<br/>Prefs · Catalog · State")]
+    Tray["Basalt Tray<br/>(Native WPF Supervisor)"] -- "Atomic Catalog & Telemetry" --> Store
+    OC -- "OpenAI API (:17891/v1)" --> Engine["Basalt Inference Engine<br/>(API Port + Loopback web-port)"]
+    Tray -- "Verified PID · /v1/status<br/>/v1/load · /v1/unload · /pause · /wake" --> Engine
+    Comfy["ComfyUI-MCP<br/>(GPU Workflow)"] -. "Local GPU Mutex &<br/>gpu-reservation.json" .- Tray
+    GH["GitHub Official Releases<br/>(Basalt & Basalt-Tray)"] -- "HTTPS + Minisign Ed25519<br/>+ Single-Handle SHA-256" --> Tray
 ```
 
 ```mermaid
@@ -84,7 +84,7 @@ stateDiagram-v2
     Busy --> Ready: Generation Complete (Reset Idle Timer)
     Ready --> Paused: Pause Drains Active Jobs & Frees VRAM (Amber)
     Standby --> Paused: Pause Blocks New Loads (Amber)
-    Paused --> Ready: Headroom Check Passed -> Resume (/wake)
+    Paused --> Ready: Headroom Check Passed, Resume (/wake)
     Ready --> Handoff: ComfyUI-MCP Acquires GPU Lock (Purple)
     Handoff --> Ready: Handoff Released & Preferred Model Restored
 ```
@@ -137,7 +137,7 @@ Out of the box, `Basalt Tray` uses the following defaults with **zero configurat
 | Basalt Root | `D:\Basalt` | Resolves `bin\basalt.exe`, `basalt_config.json`, `models\`, and `backups\` |
 | API Port | `17891` | Primary inference & status port; separate loopback `web-port` is auto-discovered per PID |
 | ComfyUI Handoff | `D:\ComfyUI-MCP\state\gpu-reservation.json` | Optional; gracefully ignored when ComfyUI-MCP is not present |
-| GPU Mutex Name | `Global\ComfyUI_MCP_GPU_Lock` | Cross-process lock acquired during engine swaps and VRAM transitions |
+| GPU Mutex Name | `Local\ComfyUI_MCP_31bb_gpu` | Local-session cross-process lock acquired during engine swaps (`Local\` prefix enforced) |
 | Local State Dir | `%LOCALAPPDATA%\BasaltTray` | Stores user preferences, `paths.json`, `models.json`, optional `api-key.txt`, and fault summaries |
 
 ### Overriding Paths (`paths.json` or Environment Variables)
@@ -150,13 +150,13 @@ To point `Basalt Tray` to a custom drive or port, create `%LOCALAPPDATA%\BasaltT
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API port (1..65535)
   "port": 17891,
-  // Optional ComfyUI-MCP handoff reservation file and mutex name
+  // Optional ComfyUI-MCP handoff reservation file and Local\ mutex name
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",
-  "gpuLockName": "Global\\ComfyUI_MCP_GPU_Lock"
+  "gpuLockName": "Local\\ComfyUI_MCP_31bb_gpu"
 }
 ```
 
-Environment variables take precedence (**Environment Variables > `paths.json` > Built-in Defaults**):
+Environment variables can also provide fallback overrides (**Precedence: `paths.json` > Environment Variables > Built-in Defaults**):
 - `BASALT_ROOT` -> overrides `basaltRoot`
 - `BASALT_PORT` -> overrides `port`
 - `COMFYUI_MCP_HANDOFF` -> overrides `handoffPath`
