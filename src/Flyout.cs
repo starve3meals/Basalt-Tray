@@ -24,7 +24,7 @@ namespace BasaltTray
         internal readonly Window Window;
         private readonly Button primary, open, interval, startup, quit, modelMenu;
         private readonly Button serviceMenu, restartService, stopService;
-        private readonly Button updateMenu, updatePrimary, updateSecondary;
+        private readonly Button updateMenu, updatePrimary, updateSecondary, updateRollback;
         private readonly StackPanel choices;
         private readonly Grid modelOptions;
         private readonly Button cancel, confirm;
@@ -47,6 +47,7 @@ namespace BasaltTray
         internal event Action<View> Execute;
         internal event Action Panel, Exit, ToggleLogin;
         internal event Action CheckUpdate, StartUpdate, ConfirmUnsignedUpdate, ApplyReadyUpdate, CancelUpdate;
+        internal event Action RequestRollbackPrompt, ConfirmRollback;
         internal event Action<string> SelectLocalUpdate;
         internal event Action<int> SetTimer;
         internal event Action Closed;
@@ -65,6 +66,7 @@ namespace BasaltTray
             updateMenu = Part<Button>("UpdateMenu");
             updatePrimary = Part<Button>("UpdatePrimary");
             updateSecondary = Part<Button>("UpdateSecondary");
+            updateRollback = Part<Button>("UpdateRollback");
             options = Part<Border>("Options");
             serviceBox = Part<Border>("ServiceBox");
             updateBox = Part<Border>("UpdateBox");
@@ -128,6 +130,10 @@ namespace BasaltTray
             };
             updatePrimary.Click += OnUpdatePrimaryClick;
             updateSecondary.Click += OnUpdateSecondaryClick;
+            updateRollback.Click += delegate {
+                if (!updateRollback.IsEnabled) return;
+                if (RequestRollbackPrompt != null) RequestRollbackPrompt();
+            };
             startup.Click += delegate { ToggleLogin(); };
             Window.PreviewKeyDown += KeyDown;
             Window.Deactivated += delegate { if (Window.IsVisible && !modalOpen) Hide(); };
@@ -168,6 +174,9 @@ namespace BasaltTray
                 case UpdatePhase.ReadyToApply:
                     if (ApplyReadyUpdate != null) ApplyReadyUpdate();
                     break;
+                case UpdatePhase.ConfirmingRollback:
+                    if (ConfirmRollback != null) ConfirmRollback();
+                    break;
                 default:
                     if (CheckUpdate != null) CheckUpdate();
                     break;
@@ -178,7 +187,7 @@ namespace BasaltTray
         {
             if (!updateSecondary.IsEnabled) return;
             if (upgrade.Phase == UpdatePhase.Checking || upgrade.Phase == UpdatePhase.Preparing ||
-                upgrade.Phase == UpdatePhase.NeedTrustConfirm)
+                upgrade.Phase == UpdatePhase.NeedTrustConfirm || upgrade.Phase == UpdatePhase.ConfirmingRollback)
             {
                 if (CancelUpdate != null) CancelUpdate();
                 return;
@@ -219,6 +228,14 @@ namespace BasaltTray
             {
                 if (asking) CancelResume();
                 else if (Browsing) { ExpandModels(false); modelMenu.Focus(); }
+                else if (activeDrawer == Drawer.Update && upgrade.Phase == UpdatePhase.ConfirmingRollback)
+                {
+                    upgrade.Phase = UpdatePhase.Idle;
+                    upgrade.Message = "";
+                    RenderMaintenance(shownAction != ActionKind.None);
+                    if (CancelUpdate != null) CancelUpdate();
+                    if (updatePrimary.IsEnabled) updatePrimary.Focus();
+                }
                 else if (activeDrawer != Drawer.None)
                 {
                     Drawer prev = activeDrawer;
@@ -386,18 +403,68 @@ namespace BasaltTray
         private void RenderMaintenance(bool work)
         {
             var d = shown == null ? new Snapshot() : shown.Data;
-            bool canManage = shown != null && shown.CanManageService && !work && !asking &&
-                upgrade.Phase != UpdatePhase.Applying;
+            bool transitioning = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+                shownAction == ActionKind.ApplyUpdate || shownAction == ActionKind.RollbackUpdate;
+            bool canManage = shown != null && shown.CanManageService && !work && !asking && !transitioning;
             serviceMenu.IsEnabled = canManage;
             restartService.IsEnabled = canManage;
             stopService.IsEnabled = canManage;
             if (!canManage && activeDrawer == Drawer.Service) SetDrawer(Drawer.None);
 
-            string serviceState = !d.Online ? "未运行" :
-                shown.Mode == Mode.Handoff ? "显卡交接中" :
-                (d.Busy || d.Loading || d.Starting) ? "忙碌中" : "重启 / 停止";
-            Part<TextBlock>("ServiceCaption").Text = serviceState;
+            int packCount = d.UnregisteredPacks != null ? d.UnregisteredPacks.Length : 0;
+            string serviceState;
+            string serviceColor = "Muted";
+            if (!d.Online)
+            {
+                serviceState = packCount > 0 ? "未运行 · " + packCount + " 个新权重" : "未运行";
+            }
+            else if (shown.Mode == Mode.Handoff)
+            {
+                serviceState = "显卡交接中";
+            }
+            else if (d.Busy || d.Loading || d.Starting)
+            {
+                serviceState = "忙碌中";
+            }
+            else if (d.ConfigChanged)
+            {
+                serviceState = "配置已改 · 需重启";
+                serviceColor = "Caution";
+            }
+            else if (packCount > 0)
+            {
+                serviceState = "发现 " + packCount + " 个新权重";
+                serviceColor = "Link";
+            }
+            else
+            {
+                serviceState = "重启 / 停止";
+            }
+            var serviceCaption = Part<TextBlock>("ServiceCaption");
+            serviceCaption.Text = serviceState;
+            serviceCaption.SetResourceReference(TextBlock.ForegroundProperty, serviceColor);
             AutomationProperties.SetName(serviceMenu, "Basalt 服务管理，" + serviceState);
+
+            var serviceHint = Part<TextBlock>("ServiceHint");
+            var notes = new System.Collections.Generic.List<string>(2);
+            if (d.Online && d.ConfigChanged)
+                notes.Add("配置文件已在外部更新，重启服务后生效");
+            if (packCount > 0)
+            {
+                string firstPack = d.UnregisteredPacks[0];
+                notes.Add(packCount == 1
+                    ? "未登记权重：" + firstPack + "（可在管理页面添加）"
+                    : "未登记权重：" + firstPack + " 等 " + packCount + " 项（可在管理页面添加）");
+            }
+            serviceHint.Text = String.Join("\n", notes.ToArray());
+            serviceHint.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            serviceHint.SetResourceReference(TextBlock.ForegroundProperty, d.ConfigChanged ? "Caution" : "Muted");
+
+            bool highlightRestart = canManage && d.ConfigChanged;
+            restartService.SetResourceReference(Control.BackgroundProperty, highlightRestart ? "Mint" : "Control");
+            restartService.SetResourceReference(Control.ForegroundProperty, highlightRestart ? "OnMint" : "Ink");
+            restartService.BorderBrush = highlightRestart ? Brushes.Transparent :
+                (System.Windows.Media.Brush)Window.Resources["SoftBorder"];
 
             string installed = !String.IsNullOrEmpty(d.EngineVersion) ? d.EngineVersion : upgrade.InstalledVersion;
             var verText = Part<TextBlock>("EngineVersionText");
@@ -428,8 +495,16 @@ namespace BasaltTray
                     rightBadge = "升级中…";
                     rightColor = "Blue";
                     break;
+                case UpdatePhase.ConfirmingRollback:
+                    rightBadge = "待回滚 v" + upgrade.RollbackVersion;
+                    rightColor = "Caution";
+                    break;
+                case UpdatePhase.RollingBack:
+                    rightBadge = "回滚中…";
+                    rightColor = "Blue";
+                    break;
                 case UpdatePhase.Succeeded:
-                    rightBadge = "v" + (!String.IsNullOrEmpty(installed) ? installed : upgrade.InstalledVersion) + " · 已更新";
+                    rightBadge = "v" + (!String.IsNullOrEmpty(installed) ? installed : upgrade.InstalledVersion) + " · 已就绪";
                     rightColor = "Link";
                     break;
                 case UpdatePhase.UpToDate:
@@ -443,8 +518,8 @@ namespace BasaltTray
             verText.SetResourceReference(TextBlock.ForegroundProperty, rightColor);
             AutomationProperties.SetName(updateMenu, "Basalt 版本更新，" + rightBadge);
 
-            bool applying = upgrade.Phase == UpdatePhase.Applying || shownAction == ActionKind.ApplyUpdate;
-            updateMenu.IsEnabled = !asking && (!work || shownAction == ActionKind.ApplyUpdate);
+            updateMenu.IsEnabled = !asking && (!work || shownAction == ActionKind.ApplyUpdate ||
+                shownAction == ActionKind.RollbackUpdate);
 
             string summary = upgrade.Message;
             if (String.IsNullOrEmpty(summary))
@@ -456,15 +531,16 @@ namespace BasaltTray
             var summaryBlock = Part<TextBlock>("UpdateSummary");
             summaryBlock.Text = summary;
             summaryBlock.SetResourceReference(TextBlock.ForegroundProperty,
-                upgrade.Phase == UpdatePhase.Failed || upgrade.Phase == UpdatePhase.NeedTrustConfirm ? "Caution" : "Muted");
+                upgrade.Phase == UpdatePhase.Failed || upgrade.Phase == UpdatePhase.NeedTrustConfirm ||
+                upgrade.Phase == UpdatePhase.ConfirmingRollback ? "Caution" : "Muted");
 
-            bool showProgress = upgrade.Phase == UpdatePhase.Preparing || applying;
+            bool showProgress = upgrade.Phase == UpdatePhase.Preparing || transitioning;
             Part<Grid>("UpdateProgressRail").Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
-            int pct = applying ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
+            int pct = transitioning ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
             Part<Border>("UpdateProgressBar").Width = 302.0 * (pct / 100.0);
 
             string primaryText = "检查更新";
-            bool primaryEnabled = !work && !asking && !applying;
+            bool primaryEnabled = !work && !asking && !transitioning;
             bool primaryAccent = false;
             switch (upgrade.Phase)
             {
@@ -493,6 +569,15 @@ namespace BasaltTray
                     primaryText = "正在切换…";
                     primaryEnabled = false;
                     break;
+                case UpdatePhase.ConfirmingRollback:
+                    primaryText = "确认回滚";
+                    primaryEnabled = !work && !asking && shown != null && shown.CanApplyUpdate;
+                    primaryAccent = primaryEnabled;
+                    break;
+                case UpdatePhase.RollingBack:
+                    primaryText = "正在回滚…";
+                    primaryEnabled = false;
+                    break;
             }
             updatePrimary.Content = primaryText;
             updatePrimary.IsEnabled = primaryEnabled;
@@ -503,11 +588,26 @@ namespace BasaltTray
             AutomationProperties.SetName(updatePrimary, primaryText);
 
             bool cancellable = upgrade.Phase == UpdatePhase.Checking || upgrade.Phase == UpdatePhase.Preparing ||
-                upgrade.Phase == UpdatePhase.NeedTrustConfirm;
+                upgrade.Phase == UpdatePhase.NeedTrustConfirm || upgrade.Phase == UpdatePhase.ConfirmingRollback;
             string secondaryText = cancellable ? "取消" : "本地归档…";
             updateSecondary.Content = secondaryText;
-            updateSecondary.IsEnabled = cancellable ? !applying : (!work && !asking && !applying);
-            AutomationProperties.SetName(updateSecondary, cancellable ? "取消当前更新预备" : "从本地 zip 归档升级 Basalt");
+            updateSecondary.IsEnabled = cancellable ? !transitioning : (!work && !asking && !transitioning);
+            AutomationProperties.SetName(updateSecondary, cancellable ? "取消当前更新或回滚操作" : "从本地 zip 归档升级 Basalt");
+
+            bool canOfferRollback = !String.IsNullOrEmpty(upgrade.RollbackVersion) &&
+                (upgrade.Phase == UpdatePhase.Idle || upgrade.Phase == UpdatePhase.UpToDate ||
+                 upgrade.Phase == UpdatePhase.Succeeded || upgrade.Phase == UpdatePhase.Failed);
+            updateRollback.Visibility = canOfferRollback ? Visibility.Visible : Visibility.Collapsed;
+            if (canOfferRollback)
+            {
+                string rbLabel = "回滚 v" + upgrade.RollbackVersion;
+                updateRollback.Content = rbLabel;
+                updateRollback.IsEnabled = !work && !asking && !transitioning && shown != null && shown.CanApplyUpdate;
+                updateRollback.ToolTip = shown != null && shown.CanApplyUpdate
+                    ? "回退至上一受管备份版本 v" + upgrade.RollbackVersion
+                    : "当前任务或外部暂停处理完成后可回退版本";
+                AutomationProperties.SetName(updateRollback, "回退至备份版本 v" + upgrade.RollbackVersion);
+            }
         }
 
         internal static string Label(Mode state)
@@ -743,7 +843,7 @@ namespace BasaltTray
             if (asking && v.Risk == ResumeRisk.ExternalOwner)
                 return d.HasMemory
                     ? "当前可用约 " + GiB(d.Total - d.Used) + " GiB · 请确认无外部占用"
-                    : "请确认原暂停程序已不再占用显卡";
+                    : "可用显存未知 · 请确认原暂停程序已不再占用显卡";
             if (asking && v.Risk != ResumeRisk.LowMemory) return "恢复后可能立即加载模型";
             if (v.Risk == ResumeRisk.LowMemory)
                 return (asking ? "当前可用约 " : "可用约 ") + GiB(d.Total - d.Used) +
@@ -814,6 +914,13 @@ namespace BasaltTray
                     hint = String.IsNullOrEmpty(shownTarget) ? "正在备份并切换新版引擎"
                         : "正在备份并升级至 v" + shownTarget;
                     break;
+                case ActionKind.RollbackUpdate:
+                    button = "回滚中";
+                    ShowBadge(Mode.Starting, button);
+                    caption = "正在回滚 Basalt…";
+                    hint = String.IsNullOrEmpty(shownTarget) ? "正在还原上一备份版本"
+                        : "正在回退至备份版本 v" + shownTarget;
+                    break;
                 case ActionKind.SelectModel:
                     button = "切换中";
                     ShowBadge(Mode.Busy,button);
@@ -838,8 +945,8 @@ namespace BasaltTray
                     }
                     break;
             }
-            bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking &&
-                upgrade.Phase != UpdatePhase.Applying;
+            bool busyTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack;
+            bool enabled = action == ActionKind.None && v.Action != ActionKind.None && !asking && !busyTransition;
             bool accent = enabled && (v.Action == ActionKind.Resume || v.Action == ActionKind.Start);
             primary.IsEnabled = enabled;
             primary.Visibility = asking || button.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -916,13 +1023,19 @@ namespace BasaltTray
             Part<Border>("Meter").Width = d.HasMemory ? 296 * (d.Used / d.Total) : 0;
             Part<TextBlock>("Temp").Text = Math.Round(d.Temperature) + " °C";
             Part<StackPanel>("Heat").Visibility = d.Temperature > 0 ? Visibility.Visible : Visibility.Collapsed;
+            Part<Grid>("RamRow").Visibility = d.HasRam ? Visibility.Visible : Visibility.Collapsed;
+            if (d.HasRam)
+            {
+                Part<TextBlock>("RamUsed").Text = d.RamUsedGiB.ToString("0.0", CultureInfo.InvariantCulture);
+                Part<TextBlock>("RamCapacity").Text = "/ " + d.RamTotalGiB.ToString("0.0", CultureInfo.InvariantCulture) + " GiB";
+            }
             bool keepPaused = action != ActionKind.Resume && action != ActionKind.Stop &&
                 action != ActionKind.Restart && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
             string quitLabel = keepPaused ? "保持暂停并退出托盘" : "退出托盘";
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
             Note("");
-            bool busyApplying = upgrade.Phase == UpdatePhase.Applying;
+            bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack;
             open.IsEnabled = !work && !busyApplying && d.Online;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
             quit.IsEnabled = !work && !busyApplying && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);

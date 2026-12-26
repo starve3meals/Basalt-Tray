@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -9,12 +10,29 @@ using System.Management;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace BasaltTray
 {
+    /// <summary>
+    /// 表示本机 Basalt 服务返回的非 200 HTTP 错误，携带状态码与经过控制字符过滤和长度截断的单行诊断摘要。
+    /// </summary>
+    internal sealed class BasaltApiException : IOException
+    {
+        internal readonly int StatusCode;
+        internal readonly string ServerMessage;
+
+        internal BasaltApiException(int statusCode, string serverMessage, string displayMessage)
+            : base(displayMessage)
+        {
+            StatusCode = statusCode;
+            ServerMessage = serverMessage ?? "";
+        }
+    }
+
     /// <summary>
     /// 记录经过端口与启动参数双重认证的本机进程及其创建时间，防止终止服务时因 PID 复用误杀其他进程。
     /// </summary>
@@ -36,6 +54,8 @@ namespace BasaltTray
             bool sort, int family, int table, int reserved);
 
         private string cached = "";
+        private string cachedApiKey = "";
+        private string cachedApiKeyFile = "";
         private VerifiedProcess[] lineage = new VerifiedProcess[0];
 
         private static int Port(int port)
@@ -76,9 +96,17 @@ namespace BasaltTray
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr memory);
 
-        // 按 Windows 的引号及空格语义比较完整参数，拒绝备份配置、重复参数或相似路径。
+        // 按 Windows 的引号及空格语义比较完整参数，拒绝备份配置、重复参数或相似路径，并提取可选的本机 API 密钥参数。
         internal static bool Matches(string command, bool direct)
         {
+            string unusedKey, unusedFile;
+            return Matches(command, direct, out unusedKey, out unusedFile);
+        }
+
+        internal static bool Matches(string command, bool direct, out string apiKey, out string apiKeyFile)
+        {
+            apiKey = "";
+            apiKeyFile = "";
             if (String.IsNullOrWhiteSpace(command)) return false;
             int count;
             IntPtr argv = CommandLineToArgvW(command,out count);
@@ -86,11 +114,22 @@ namespace BasaltTray
             try
             {
                 bool config = false, engine = direct;
+                string foundKey = "", foundKeyFile = "";
                 for (int i=1; i<count; i++)
                 {
                     string arg = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv,i*IntPtr.Size));
                     int eq = arg.IndexOf('=');
                     string key = eq < 0 ? arg : arg.Substring(0,eq);
+                    if (key == "--api-key" || key == "--api-key-file")
+                    {
+                        if (eq < 0 && ++i >= count) return false;
+                        string secretArg = eq < 0
+                            ? Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size))
+                            : arg.Substring(eq + 1);
+                        if (key == "--api-key") { foundKey = secretArg ?? ""; foundKeyFile = ""; }
+                        else { foundKeyFile = secretArg ?? ""; foundKey = ""; }
+                        continue;
+                    }
                     if (key != "--config" && key != "--engine-bin") continue;
                     if (eq < 0 && ++i >= count) return false;
                     string value = eq < 0 ? Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv,i*IntPtr.Size)) : arg.Substring(eq+1);
@@ -100,7 +139,10 @@ namespace BasaltTray
                         StringComparison.OrdinalIgnoreCase)) return false;
                     if (isConfig) config=true; else engine=true;
                 }
-                return config && engine;
+                if (!(config && engine)) return false;
+                apiKey = foundKey;
+                apiKeyFile = foundKeyFile;
+                return true;
             }
             finally { LocalFree(argv); }
         }
@@ -108,11 +150,26 @@ namespace BasaltTray
         internal uint Launcher { get; private set; }
         internal VerifiedProcess[] Lineage { get { return (VerifiedProcess[])lineage.Clone(); } }
 
+        internal string ResolveApiKey(string homeDir)
+        {
+            if (!String.IsNullOrEmpty(cachedApiKey))
+                return Basalt.SanitizeHeaderToken(cachedApiKey);
+            if (!String.IsNullOrEmpty(cachedApiKeyFile))
+                return Basalt.ReadApiKeyFromFile(cachedApiKeyFile, false);
+            if (!String.IsNullOrEmpty(homeDir))
+            {
+                string managedKeyFile = Path.Combine(homeDir, "api-key.txt");
+                return Basalt.ReadApiKeyFromFile(managedKeyFile, true);
+            }
+            return "";
+        }
+
         private bool HasLauncher(Process server)
         {
             int id = server.Id;
             long born = server.StartTime.ToUniversalTime().Ticks;
             var chain = new List<VerifiedProcess>(4);
+            string parsedKey = "", parsedKeyFile = "";
             for (int depth = 0; depth < 4; depth++)
             {
                 using (var p = Process.GetProcessById(id))
@@ -121,14 +178,29 @@ namespace BasaltTray
                     if (time > born || p.SessionId != EnvironmentSession) return false;
                     chain.Add(new VerifiedProcess(p.Id, time));
                     bool direct = String.Equals(p.MainModule.FileName, Paths.Engine, StringComparison.OrdinalIgnoreCase);
-                    if (direct && depth != 0) { Launcher = (uint)p.Id; lineage = chain.ToArray(); return true; }
+                    if (direct && depth != 0)
+                    {
+                        Launcher = (uint)p.Id;
+                        lineage = chain.ToArray();
+                        cachedApiKey = parsedKey;
+                        cachedApiKeyFile = parsedKeyFile;
+                        return true;
+                    }
                     if (!direct && !String.Equals(p.ProcessName, "python", StringComparison.OrdinalIgnoreCase) &&
                         !String.Equals(p.ProcessName, "pythonw", StringComparison.OrdinalIgnoreCase)) return false;
                     using (var data = new ManagementObject("Win32_Process.Handle='" + p.Id + "'"))
                     {
                         data.Get();
-                        if (depth == 0 && !Matches(Convert.ToString(data["CommandLine"]),direct)) return false;
-                        if (direct) { Launcher = (uint)p.Id; lineage = chain.ToArray(); return true; }
+                        if (depth == 0 && !Matches(Convert.ToString(data["CommandLine"]), direct, out parsedKey, out parsedKeyFile))
+                            return false;
+                        if (direct)
+                        {
+                            Launcher = (uint)p.Id;
+                            lineage = chain.ToArray();
+                            cachedApiKey = parsedKey;
+                            cachedApiKeyFile = parsedKeyFile;
+                            return true;
+                        }
                         id = Convert.ToInt32(data["ParentProcessId"]);
                     }
                     born = time;
@@ -165,6 +237,185 @@ namespace BasaltTray
         private long cachedExeLength = -1;
         private string cachedExeVersion = "";
 
+        private readonly object configWatchLock = new object();
+        private string watchedStamp = "";
+        private string baselineConfigDigest = "";
+        private long watchedConfigTicks = -1;
+        private long watchedConfigLength = -1;
+        private long watchedModelsDirTicks = -1;
+        private bool cachedConfigChanged;
+        private string[] cachedUnregisteredPacks = new string[0];
+
+        internal static string SanitizeHeaderToken(string raw)
+        {
+            if (String.IsNullOrWhiteSpace(raw)) return "";
+            string trimmed = raw.Trim();
+            for (int i = 0; i < trimmed.Length; i++)
+                if (Char.IsControl(trimmed[i])) return "";
+            return trimmed.Length <= 1024 ? trimmed : "";
+        }
+
+        internal static string ReadApiKeyFromFile(string path, bool rejectReparse)
+        {
+            try
+            {
+                if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return "";
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > 16384) return "";
+                if (rejectReparse && (info.Attributes & FileAttributes.ReparsePoint) != 0) return "";
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    string firstLine = reader.ReadLine();
+                    return SanitizeHeaderToken(firstLine);
+                }
+            }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+            catch (ArgumentException) { return ""; }
+        }
+
+        /// <summary>
+        /// 剥离 UTF-8 BOM 与字符串字面量外的 `//` 单行注释，保持与 Basalt `without_comments` 相同的配置解析语义。
+        /// </summary>
+        internal static string StripLineComments(string text)
+        {
+            if (String.IsNullOrEmpty(text)) return "";
+            int offset = text[0] == '\uFEFF' ? 1 : 0;
+            if (text.IndexOf("//", offset, StringComparison.Ordinal) < 0)
+                return offset == 0 ? text : text.Substring(offset);
+            var sb = new StringBuilder(text.Length - offset);
+            bool quoted = false;
+            int i = offset;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (quoted)
+                {
+                    sb.Append(c);
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        sb.Append(text[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '"') quoted = false;
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    quoted = true;
+                    sb.Append(c);
+                    i++;
+                    continue;
+                }
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    while (i < text.Length && text[i] != '\n' && text[i] != '\r')
+                    {
+                        sb.Append(' ');
+                        i++;
+                    }
+                    continue;
+                }
+                sb.Append(c);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        internal static Dictionary<string, object> ParseConfigText(string text)
+        {
+            string clean = StripLineComments(text);
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+            var cfg = serializer.Deserialize<Dictionary<string, object>>(clean);
+            if (cfg == null) throw new InvalidDataException("配置文件为空或格式无效");
+            return cfg;
+        }
+
+        internal static Dictionary<string, object> ParseConfigFile(string path)
+        {
+            return ParseConfigText(File.ReadAllText(path, Encoding.UTF8));
+        }
+
+        private static object ConfigOption(Dictionary<string, object> block, string hyphenName)
+        {
+            if (block == null) return null;
+            object v;
+            if (block.TryGetValue(hyphenName, out v)) return v;
+            string under = hyphenName.Replace('-', '_');
+            if (under != hyphenName && block.TryGetValue(under, out v)) return v;
+            foreach (var kv in block)
+            {
+                string norm = (kv.Key ?? "").Trim().ToLowerInvariant().Replace('_', '-');
+                if (norm.StartsWith("--", StringComparison.Ordinal)) norm = norm.Substring(2);
+                if (norm == hyphenName) return kv.Value;
+            }
+            return null;
+        }
+
+        private static bool TryReadIntOption(object raw, out int number)
+        {
+            number = 0;
+            if (raw == null || raw is bool) return false;
+            if (raw is int) { number = (int)raw; return true; }
+            if (raw is long)
+            {
+                long lv = (long)raw;
+                if (lv < Int32.MinValue || lv > Int32.MaxValue) return false;
+                number = (int)lv;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 校验 `basalt_config.json` 的监听地址与可选分离管理端口，返回合法的本地管理页面端口（默认 17891）。
+        /// </summary>
+        internal static int ValidateServerConfig(Dictionary<string, object> cfg)
+        {
+            var server = Block(cfg, "server");
+            string host = ConfigOption(server, "host") as string;
+            int port;
+            object openRaw = ConfigOption(server, "open");
+            bool openSet = openRaw is bool ? (bool)openRaw : openRaw != null && !String.IsNullOrEmpty(openRaw.ToString());
+            if (host != "127.0.0.1" || !TryReadIntOption(ConfigOption(server, "port"), out port) ||
+                port != Paths.Port || openSet)
+                throw new InvalidDataException("监听或网页配置已变更");
+
+            object webHostRaw = ConfigOption(server, "web-host");
+            object webPortRaw = ConfigOption(server, "web-port");
+            if (webHostRaw != null)
+            {
+                string webHost = webHostRaw as string;
+                if (webHost != "127.0.0.1" || webPortRaw == null)
+                    throw new InvalidDataException("监听或网页配置已变更");
+            }
+            if (webPortRaw == null) return Paths.Port;
+            int webPort;
+            if (!TryReadIntOption(webPortRaw, out webPort) || webPort <= 0 || webPort > 65535 || webPort == Paths.Port)
+                throw new InvalidDataException("监听或网页配置已变更");
+            return webPort;
+        }
+
+        /// <summary>
+        /// 解析本机 Basalt Web 管理控制台 URL；当配置了合法的回环 `web-port` 时自动返回该端口地址。
+        /// </summary>
+        internal static string ResolvePanelUrl(string configPath = Paths.Config)
+        {
+            try
+            {
+                if (!File.Exists(configPath)) return Paths.BaseUrl;
+                int webPort = ValidateServerConfig(ParseConfigFile(configPath));
+                return "http://127.0.0.1:" + webPort.ToString(Inv) + "/";
+            }
+            catch (Exception)
+            {
+                return Paths.BaseUrl;
+            }
+        }
+
         internal static string NormalizeVersion(string raw)
         {
             if (String.IsNullOrWhiteSpace(raw)) return "";
@@ -175,6 +426,87 @@ namespace BasaltTray
                 clean = clean.Substring(1);
             int[] parsed;
             return ReleaseInstaller.TryParseVersion(clean, out parsed) ? clean : "";
+        }
+
+        private static string SanitizeDiagnostic(string raw, int maxChars)
+        {
+            if (String.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new StringBuilder(Math.Min(raw.Length, maxChars + 16));
+            bool prevSpace = false;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (Char.IsControl(c) || Char.IsWhiteSpace(c))
+                {
+                    if (!prevSpace && sb.Length > 0) { sb.Append(' '); prevSpace = true; }
+                    continue;
+                }
+                prevSpace = false;
+                sb.Append(c);
+                if (sb.Length >= maxChars)
+                {
+                    if (i + 1 < raw.Length) sb.Append('…');
+                    break;
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static bool TryParseHttpStatus(string statusLine, out int statusCode)
+        {
+            statusCode = 0;
+            if (String.IsNullOrEmpty(statusLine) || statusLine.Length < 12) return false;
+            if (!statusLine.StartsWith("HTTP/1.0 ", StringComparison.Ordinal) &&
+                !statusLine.StartsWith("HTTP/1.1 ", StringComparison.Ordinal))
+                return false;
+            if (statusLine.Length > 12 && statusLine[12] != ' ') return false;
+            return Int32.TryParse(statusLine.Substring(9, 3), NumberStyles.None, Inv, out statusCode) &&
+                statusCode >= 100 && statusCode <= 599;
+        }
+
+        private static string ExtractJsonErrorMessage(byte[] bodyBytes)
+        {
+            try
+            {
+                string text = Utf8.GetString(bodyBytes);
+                var doc = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
+                if (doc == null) return "";
+                object errObj = Value(doc, "error");
+                var errDict = errObj as Dictionary<string, object>;
+                string msg = errDict != null
+                    ? (Value(errDict, "message") as string ?? Value(errDict, "reason") as string)
+                    : (errObj as string ?? Value(doc, "message") as string);
+                return SanitizeDiagnostic(msg, 140);
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        private static string FormatHttpErrorMessage(int statusCode, string serverMsg)
+        {
+            string prefix;
+            switch (statusCode)
+            {
+                case 401:
+                case 403:
+                    prefix = "本地服务鉴权未通过";
+                    break;
+                case 409:
+                    prefix = "服务当前状态冲突";
+                    break;
+                case 429:
+                    prefix = "服务请求队列已满";
+                    break;
+                case 503:
+                    prefix = "服务暂未就绪或资源不足";
+                    break;
+                default:
+                    prefix = "本地服务拒绝操作（HTTP " + statusCode.ToString(Inv) + "）";
+                    break;
+            }
+            return String.IsNullOrEmpty(serverMsg) ? prefix : prefix + "：" + serverMsg;
         }
 
         // 只接受本机服务的有界定长 JSON；不使用系统代理、跳转或远程地址。
@@ -194,20 +526,41 @@ namespace BasaltTray
                 header = Encoding.ASCII.GetString(head.ToArray());
             }
             string[] lines = header.Split(new[] {"\r\n"}, StringSplitOptions.None);
-            if (!lines[0].StartsWith("HTTP/1.0 200 ", StringComparison.Ordinal) &&
-                !lines[0].StartsWith("HTTP/1.1 200 ", StringComparison.Ordinal))
-                throw new InvalidDataException("本地服务暂时拒绝操作");
+            int statusCode;
+            if (!TryParseHttpStatus(lines[0], out statusCode))
+                throw new InvalidDataException("响应状态行异常");
+            if (statusCode >= 300 && statusCode < 400)
+                throw new InvalidDataException("拒绝重定向响应");
             int length = -1;
+            bool chunked = false;
             foreach (string line in lines)
             {
                 if (line.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("响应分帧异常");
+                    chunked = true;
                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 {
                     if (length != -1 || !int.TryParse(line.Substring(15).Trim(), NumberStyles.None, Inv, out length))
                         throw new InvalidDataException("响应长度异常");
                 }
             }
+            if (statusCode != 200)
+            {
+                string detail = "";
+                if (!chunked && length > 0 && length <= 65536)
+                {
+                    byte[] errBuf = new byte[length];
+                    int readTotal = 0;
+                    while (readTotal < length)
+                    {
+                        int n = stream.Read(errBuf, readTotal, length - readTotal);
+                        if (n <= 0) break;
+                        readTotal += n;
+                    }
+                    if (readTotal == length) detail = ExtractJsonErrorMessage(errBuf);
+                }
+                throw new BasaltApiException(statusCode, detail, FormatHttpErrorMessage(statusCode, detail));
+            }
+            if (chunked) throw new InvalidDataException("响应分帧异常");
             if (length <= 0 || length > 1048576) throw new InvalidDataException("响应过大或为空");
             byte[] buffer = new byte[length];
             for (int at = 0; at < length;)
@@ -239,8 +592,10 @@ namespace BasaltTray
                 stamp = peer.Verify(client);
                 if (post && (String.IsNullOrEmpty(expected) || !expected.StartsWith(stamp + "-", StringComparison.Ordinal)))
                     throw new InvalidOperationException("服务已更换");
+                string apiKey = peer.ResolveApiKey(Paths.Home);
+                string authHeader = String.IsNullOrEmpty(apiKey) ? "" : "Authorization: Bearer " + apiKey + "\r\n";
                 string request = (post ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: 127.0.0.1:17891\r\n" +
-                    "Connection: close\r\nAccept: application/json\r\n" +
+                    "Connection: close\r\nAccept: application/json\r\n" + authHeader +
                     (post ? "Content-Type: application/json\r\nContent-Length: " + Utf8.GetByteCount(body) + "\r\n" : "") +
                     "\r\n" + body;
                 byte[] bytes = Utf8.GetBytes(request);
@@ -299,6 +654,19 @@ namespace BasaltTray
             return result;
         }
 
+        private static bool IsSafeEffortToken(string token)
+        {
+            if (String.IsNullOrWhiteSpace(token) || token.Length > 32) return false;
+            for (int i = 0; i < token.Length; i++)
+            {
+                char c = token[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '_'))
+                    return false;
+            }
+            return true;
+        }
+
         private static ModelOption ParseModel(object raw, Dictionary<string, string> failures)
         {
             var row = raw as Dictionary<string,object>;
@@ -316,17 +684,38 @@ namespace BasaltTray
             string failure = Value(stateBlock, "error") as string;
             if (String.IsNullOrWhiteSpace(failure) && failures != null)
                 failures.TryGetValue(id, out failure);
+
+            var reasoningBlock = Block(row, "reasoning");
+            var rawEfforts = Value(reasoningBlock, "supported_efforts") as System.Collections.IList;
+            var efforts = new List<string>();
+            if (rawEfforts != null)
+            {
+                foreach (object item in rawEfforts)
+                {
+                    string s = item as string;
+                    if (IsSafeEffortToken(s) && !efforts.Contains(s))
+                        efforts.Add(s);
+                }
+            }
+            string defEffort = Value(reasoningBlock, "default_effort") as string;
+            if (!IsSafeEffortToken(defEffort) || (efforts.Count > 0 && !efforts.Contains(defEffort)))
+                defEffort = null;
+
             return new ModelOption(id, state, created, Math.Max(0,context),
                 modes != null && modes.Contains("image"),
                 modes != null && modes.Contains("video"),
-                String.IsNullOrWhiteSpace(failure) ? null : failure.Trim());
+                String.IsNullOrWhiteSpace(failure) ? null : failure.Trim(),
+                efforts.ToArray(),
+                defEffort);
         }
 
         internal static Snapshot Parse(Dictionary<string,object> info, string stamp)
         {
             var activity = Block(info, "activity");
             var running = Block(info, "concurrency");
-            var gpu = Block(Block(info, "machine"), "gpu");
+            var machine = Block(info, "machine");
+            var gpu = Block(machine, "gpu");
+            var ram = Block(machine, "ram");
             if ((string)Value(info, "service") != "basalt" || Number(info,"started") <= 0 ||
                 !(Value(info, "loaded") is bool) ||
                 (info.ContainsKey("loading") ? !(info["loading"] is bool) : !info.ContainsKey("models")) ||
@@ -353,7 +742,9 @@ namespace BasaltTray
                 Held = Flag(info,"external_sleep") || Flag(info,"asleep"),
                 Last = Number(activity,"last_request_at"), Requests = Number(activity,"requests"),
                 Used = Reading(gpu,"used_mib"), Total = Reading(gpu,"total_mib"),
-                Temperature = Reading(gpu,"temp_c")
+                Temperature = Reading(gpu,"temp_c"),
+                RamUsedGiB = Reading(ram, "used_gib"),
+                RamTotalGiB = Reading(ram, "total_gib")
             };
             if (info.ContainsKey("models"))
             {
@@ -367,12 +758,239 @@ namespace BasaltTray
             return result;
         }
 
+        private static bool IsNonFirstSplitShard(string fileName)
+        {
+            if (String.IsNullOrEmpty(fileName) || !fileName.EndsWith(".basalt", StringComparison.OrdinalIgnoreCase))
+                return false;
+            int stemLen = fileName.Length - 7;
+            if (stemLen < 4 || fileName[stemLen - 3] != '-') return false;
+            char d1 = fileName[stemLen - 2], d2 = fileName[stemLen - 1];
+            if (d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') return false;
+            return !(d1 == '0' && d2 == '1');
+        }
+
+        /// <summary>
+        /// 扫描配置文件所涉模型目录（及默认 `models` 目录）下尚未写入 `models` 列表的 `.basalt` 首卷权重文件名。
+        /// </summary>
+        internal static string[] ScanUnregisteredPacks(string configPath, Dictionary<string, object> parsedConfig = null)
+        {
+            try
+            {
+                if (String.IsNullOrWhiteSpace(configPath)) return new string[0];
+                string fullConfig = Path.GetFullPath(configPath);
+                string configDir = Path.GetDirectoryName(fullConfig) ?? "";
+                if (parsedConfig == null && File.Exists(fullConfig))
+                {
+                    try { parsedConfig = ParseConfigFile(fullConfig); }
+                    catch (Exception) { parsedConfig = null; }
+                }
+
+                var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var entries = Value(parsedConfig, "models") as IList;
+                if (entries != null)
+                {
+                    foreach (object item in entries)
+                    {
+                        var row = item as Dictionary<string, object>;
+                        string modelRel = Value(row, "model") as string;
+                        if (String.IsNullOrWhiteSpace(modelRel)) continue;
+                        string expanded = modelRel.Trim();
+                        if (expanded.StartsWith("~/", StringComparison.Ordinal) ||
+                            expanded.StartsWith("~\\", StringComparison.Ordinal))
+                        {
+                            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                            if (!String.IsNullOrEmpty(profile))
+                                expanded = Path.Combine(profile, expanded.Substring(2));
+                        }
+                        string abs = Path.GetFullPath(Path.IsPathRooted(expanded)
+                            ? expanded : Path.Combine(configDir, expanded));
+                        usedPaths.Add(abs);
+                        string parent = Path.GetDirectoryName(abs);
+                        if (!String.IsNullOrEmpty(parent)) folders.Add(parent);
+                    }
+                }
+                string defaultModelsDir = Path.Combine(configDir, "models");
+                if (Directory.Exists(defaultModelsDir)) folders.Add(Path.GetFullPath(defaultModelsDir));
+
+                var names = new List<string>();
+                foreach (string folder in folders.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!Directory.Exists(folder)) continue;
+                    if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (string file in Directory.GetFiles(folder, "*.basalt", SearchOption.TopDirectoryOnly))
+                    {
+                        string fullFile = Path.GetFullPath(file);
+                        if (usedPaths.Contains(fullFile)) continue;
+                        string name = Path.GetFileName(fullFile);
+                        if (IsNonFirstSplitShard(name)) continue;
+                        if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
+                            names.Add(name);
+                    }
+                }
+                names.Sort(StringComparer.OrdinalIgnoreCase);
+                return names.Count <= 20 ? names.ToArray() : names.Take(20).ToArray();
+            }
+            catch (Exception)
+            {
+                return new string[0];
+            }
+        }
+
+        private static void WriteCanonicalJson(object node, StringBuilder sb)
+        {
+            if (node == null) { sb.Append("null"); return; }
+            var dict = node as Dictionary<string, object>;
+            if (dict != null)
+            {
+                sb.Append('{');
+                bool first = true;
+                foreach (var kv in dict.OrderBy(k => k.Key, StringComparer.Ordinal))
+                {
+                    if (!first) sb.Append(',');
+                    first = false;
+                    sb.Append(new JavaScriptSerializer().Serialize(kv.Key));
+                    sb.Append(':');
+                    WriteCanonicalJson(kv.Value, sb);
+                }
+                sb.Append('}');
+                return;
+            }
+            var list = node as IList;
+            if (list != null)
+            {
+                sb.Append('[');
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    WriteCanonicalJson(list[i], sb);
+                }
+                sb.Append(']');
+                return;
+            }
+            sb.Append(new JavaScriptSerializer().Serialize(node));
+        }
+
+        internal static string ComputeConfigDigest(Dictionary<string, object> cfg)
+        {
+            if (cfg == null) return "";
+            var sb = new StringBuilder(512);
+            WriteCanonicalJson(cfg, sb);
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
+                var hex = new StringBuilder(64);
+                for (int i = 0; i < hash.Length; i++) hex.Append(hash[i].ToString("x2", Inv));
+                return hex.ToString();
+            }
+        }
+
+        private void AttachConfigAndPackObservation(Snapshot result, string instanceKey)
+        {
+            long cfgTicks = 0, cfgLen = -1, dirTicks = 0;
+            try
+            {
+                if (File.Exists(Paths.Config))
+                {
+                    var fi = new FileInfo(Paths.Config);
+                    cfgTicks = fi.LastWriteTimeUtc.Ticks;
+                    cfgLen = fi.Length;
+                }
+                string modelsDir = Path.Combine(Paths.Root, "models");
+                if (Directory.Exists(modelsDir))
+                    dirTicks = Directory.GetLastWriteTimeUtc(modelsDir).Ticks;
+            }
+            catch (Exception) { }
+
+            string key = instanceKey ?? "";
+            lock (configWatchLock)
+            {
+                if (watchedStamp == key && watchedConfigTicks == cfgTicks &&
+                    watchedConfigLength == cfgLen && watchedModelsDirTicks == dirTicks)
+                {
+                    result.ConfigChanged = key.Length > 0 && cachedConfigChanged;
+                    result.UnregisteredPacks = cachedUnregisteredPacks;
+                    return;
+                }
+            }
+
+            bool changed = false;
+            string[] packs = null;
+            bool saltyResolved = false;
+
+            if (key.Length > 0)
+            {
+                try
+                {
+                    string saltyStamp;
+                    var salty = Call("/api/salty/config", null, null, out saltyStamp);
+                    if (salty != null && salty.ContainsKey("config"))
+                    {
+                        changed = salty.ContainsKey("config_on_disk") && salty["config_on_disk"] != null;
+                        var rawPacks = Value(salty, "packs") as IList;
+                        if (rawPacks != null)
+                        {
+                            var list = new List<string>();
+                            foreach (object p in rawPacks)
+                            {
+                                string ps = p as string;
+                                if (!String.IsNullOrWhiteSpace(ps))
+                                {
+                                    string fn = Path.GetFileName(ps.Trim());
+                                    if (!String.IsNullOrEmpty(fn) && !list.Contains(fn, StringComparer.OrdinalIgnoreCase))
+                                        list.Add(fn);
+                                }
+                            }
+                            list.Sort(StringComparer.OrdinalIgnoreCase);
+                            packs = list.ToArray();
+                        }
+                        saltyResolved = true;
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            Dictionary<string, object> localCfg = null;
+            if (!saltyResolved || packs == null)
+            {
+                try { if (File.Exists(Paths.Config)) localCfg = ParseConfigFile(Paths.Config); }
+                catch (Exception) { localCfg = null; }
+            }
+            if (packs == null) packs = ScanUnregisteredPacks(Paths.Config, localCfg);
+
+            lock (configWatchLock)
+            {
+                string digest = localCfg != null ? ComputeConfigDigest(localCfg) : "";
+                if (watchedStamp != key)
+                {
+                    watchedStamp = key;
+                    baselineConfigDigest = digest;
+                }
+                if (!saltyResolved && key.Length > 0)
+                {
+                    if (String.IsNullOrEmpty(baselineConfigDigest) && !String.IsNullOrEmpty(digest))
+                        baselineConfigDigest = digest;
+                    changed = !String.IsNullOrEmpty(baselineConfigDigest) &&
+                        !String.IsNullOrEmpty(digest) && baselineConfigDigest != digest;
+                }
+                watchedConfigTicks = cfgTicks;
+                watchedConfigLength = cfgLen;
+                watchedModelsDirTicks = dirTicks;
+                cachedConfigChanged = key.Length > 0 && changed;
+                cachedUnregisteredPacks = packs ?? new string[0];
+                result.ConfigChanged = cachedConfigChanged;
+                result.UnregisteredPacks = cachedUnregisteredPacks;
+            }
+        }
+
         /// <summary>查询本机 Basalt 状态。断开连接返回离线状态，身份不明或协议异常时拒绝操作。</summary>
         public Snapshot Read()
         {
             string stamp;
             var info = Call("/v1/status", null, null, out stamp);
-            return info == null ? new Snapshot() : Parse(info, stamp);
+            var snap = info == null ? new Snapshot() : Parse(info, stamp);
+            AttachConfigAndPackObservation(snap, snap.Online ? snap.Instance : "");
+            return snap;
         }
 
         /// <summary>按引擎可执行文件指纹缓存读取本地安装的 Basalt 版本号，离线时亦可使用。</summary>
@@ -645,14 +1263,16 @@ namespace BasaltTray
         /// <summary>核对配置，后台启动本机服务并确认监听。启动失败或超时会报告异常。</summary>
         public void Start()
         {
-            var cfg = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Paths.Config));
-            var server = Block(cfg,"server");
-            if ((string)Value(server,"host") != "127.0.0.1" || Number(server,"port") != Paths.Port ||
-                Flag(server,"open") || Flag(server,"web-port") || Flag(server,"web-host"))
-                throw new InvalidDataException("监听或网页配置已变更");
+            var cfg = ParseConfigFile(Paths.Config);
+            ValidateServerConfig(cfg);
             if (Read().Online) return;
-            Launch.UntilReady(Paths.Engine,"serve --config \"" + Paths.Config + "\" --lazy",Paths.Root,
-                id => Read().Online && peer.Launcher == id,45000);
+            string managedKeyFile = Path.Combine(Paths.Home, "api-key.txt");
+            string keyToken = ReadApiKeyFromFile(managedKeyFile, true);
+            string args = "serve --config \"" + Paths.Config + "\" --lazy";
+            if (!String.IsNullOrEmpty(keyToken))
+                args += " --api-key-file \"" + managedKeyFile + "\"";
+            Launch.UntilReady(Paths.Engine, args, Paths.Root,
+                id => Read().Online && peer.Launcher == id, 45000);
         }
     }
 }

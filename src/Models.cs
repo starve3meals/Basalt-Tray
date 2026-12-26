@@ -11,13 +11,16 @@ namespace BasaltTray
     // 对应 Basalt /v1/status 的 models 行。Created 属于这个模型服务，不是整个进程。
     internal sealed class ModelOption
     {
-        internal readonly string Id, State, Error;
+        internal readonly string Id, State, Error, DefaultEffort;
         internal readonly long Created, Context;
         internal readonly bool Image, Video;
+        internal readonly string[] ReasoningEfforts;
         internal ModelOption(string id, string state, long created, long context, bool image,
-            bool video = false, string error = null)
+            bool video = false, string error = null, string[] reasoningEfforts = null, string defaultEffort = null)
         {
             Id=id; State=state; Created=created; Context=context; Image=image; Video=video; Error=error;
+            ReasoningEfforts = reasoningEfforts ?? new string[0];
+            DefaultEffort = String.IsNullOrWhiteSpace(defaultEffort) ? null : defaultEffort.Trim();
         }
 
         internal bool Available { get { return State=="unloaded" || State=="loaded"; } }
@@ -25,6 +28,17 @@ namespace BasaltTray
 
     internal sealed partial class Snapshot
     {
+        internal double RamUsedGiB = Double.NaN, RamTotalGiB;
+        internal bool ConfigChanged;
+        internal string[] UnregisteredPacks = new string[0];
+        internal bool HasRam
+        {
+            get
+            {
+                return RamTotalGiB > 0 && !Double.IsInfinity(RamTotalGiB) &&
+                    RamUsedGiB >= 0 && RamUsedGiB <= RamTotalGiB;
+            }
+        }
         internal ModelOption[] Models = new ModelOption[0];
         // 首选来自本地目录。null 表示还未核对，空串才表示用户确实没有首选。
         internal string Selected;
@@ -110,7 +124,8 @@ namespace BasaltTray
             else if (selected.Length==0 && data.Models.Length==1 && data.Models[0].Available)
                 selected=data.Models[0].Id;
             var models = data.Models.Select(m => new {
-                id=m.Id, context=m.Context, image=m.Image, available=m.Available
+                id=m.Id, context=m.Context, image=m.Image, video=m.Video,
+                reasoning=m.ReasoningEfforts, defaultEffort=m.DefaultEffort, available=m.Available
             }).ToArray();
             var next = json.Serialize(new {version=1,selected,models});
             if (previous!=next)

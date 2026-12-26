@@ -29,7 +29,7 @@ namespace BasaltTray
 
     internal enum ActionKind
     {
-        None, Start, Pause, Resume, Finish, SelectModel, Stop, Restart, ApplyUpdate
+        None, Start, Pause, Resume, Finish, SelectModel, Stop, Restart, ApplyUpdate, RollbackUpdate
     }
 
     internal enum ResumeRisk { None, LowMemory, UnknownMemory, UnknownRelease, ExternalOwner }
@@ -764,6 +764,182 @@ namespace BasaltTray
                 }
 
                 knownVersion = toVersion;
+                Snapshot finalSnap = api.Read();
+                store.SyncModels(finalSnap);
+                long doneAt = seconds();
+                Observe(finalSnap, doneAt);
+                if (guard.Reserved) return Shared(finalSnap);
+                return State(finalSnap, doneAt, Reconcile(finalSnap, doneAt));
+            }
+        }
+
+        /// <summary>
+        /// 在同一串行与显卡交接互斥锁内将 Basalt 回退至上一受管升级备份；若恰逢忙碌或交接则不改动现场并返回延后原因。
+        /// </summary>
+        internal View ApplyRollback(
+            IUpdateEnv env,
+            string basaltRoot,
+            string configPath,
+            string backupDir,
+            out string restoredVersion,
+            out string deferredReason)
+        {
+            restoredVersion = null;
+            deferredReason = null;
+            long now = seconds();
+            Snapshot first = api.Read();
+            store.SyncModels(first);
+            Observe(first, now);
+            wasShared = guard.Reserved;
+            if (wasShared)
+            {
+                deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                return Shared(first);
+            }
+
+            using (var held = guard.TryAcquire())
+            {
+                if (held == null || guard.Reserved)
+                {
+                    wasShared = true;
+                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                    return Shared(first);
+                }
+                Snapshot fresh = api.Read();
+                store.SyncModels(fresh);
+                now = seconds();
+                Observe(fresh, now);
+                if (guard.Reserved)
+                {
+                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                    return Shared(fresh);
+                }
+                Claim owner = Reconcile(fresh, now);
+                View current = State(fresh, now, owner);
+                if (!current.CanApplyUpdate)
+                {
+                    deferredReason = current.Mode == Mode.External
+                        ? "请先恢复或停止外部暂停的服务后再执行回滚"
+                        : "当前有推理或加载任务进行中，完成后可再次确认回滚";
+                    return current;
+                }
+
+                string currentVer = !String.IsNullOrEmpty(fresh.EngineVersion)
+                    ? fresh.EngineVersion : api.InstalledVersion();
+                if (String.IsNullOrEmpty(currentVer))
+                    throw new InvalidOperationException("无法核实当前已安装的 Basalt 版本，已取消回滚");
+
+                ManagedBackup backup;
+                if (!ReleaseInstaller.TryLoadManagedBackup(basaltRoot, backupDir, out backup))
+                    throw new InvalidDataException("所选备份目录缺失或清单校验未通过");
+                if (ReleaseInstaller.CompareVersions(backup.ToVersion, currentVer) != 0)
+                    throw new InvalidOperationException("该备份针对 v" + backup.ToVersion +
+                        "，与当前运行版本 v" + currentVer + " 不匹配");
+                if (String.IsNullOrEmpty(env.FindUvExecutable()))
+                    throw new InvalidOperationException("未找到 uv.exe，无法同步回滚后的 Python 依赖");
+                store.VerifyWritable();
+
+                bool wasOnline = fresh.Online;
+                bool keepPaused = wasOnline && current.Mode == Mode.Paused && owner != null;
+                if (wasOnline)
+                {
+                    Snapshot drained = DrainBeforeStop(fresh);
+                    if (drained.Online) api.Stop(drained);
+                    store.Owner = null;
+                    observed = "";
+                }
+
+                Action restorePauseIfNeeded = () => {
+                    Snapshot started = api.Read();
+                    if (!started.Online) throw new IOException("启动后未检测到在线服务");
+                    if (keepPaused)
+                    {
+                        string res = api.Pause(started);
+                        if (res != "unloaded" && res != "not loaded" && res != "busy")
+                            throw new InvalidDataException("恢复暂停状态未确认");
+                        Snapshot pausedAck = api.Read();
+                        if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
+                            !pausedAck.Paused || pausedAck.Held)
+                            throw new InvalidDataException("暂停回执与新启动实例不一致");
+                        store.Owner = new Claim {
+                            Instance = pausedAck.Instance,
+                            Since = seconds(),
+                            Pending = res == "busy",
+                            Model = pausedAck.Model,
+                            Run = run,
+                            Requests = pausedAck.Requests,
+                            Last = pausedAck.Last,
+                            Admitted = pausedAck.InFlight,
+                            Attempts = 1,
+                            CheckAt = 0
+                        };
+                    }
+                };
+
+                Action startAndRestoreState = () => {
+                    if (!wasOnline) return;
+                    nextStart = seconds() + 45;
+                    try { api.Start(); }
+                    finally { nextStart = 0; }
+                    if (keepPaused) restorePauseIfNeeded();
+                };
+
+                bool enteredRollback = false;
+                try
+                {
+                    ReleaseInstaller.ApplyRollback(
+                        env,
+                        basaltRoot,
+                        configPath,
+                        store.DirectoryPath,
+                        currentVer,
+                        backupDir,
+                        () => {
+                            enteredRollback = true;
+                            if (!wasOnline) return;
+                            nextStart = seconds() + 45;
+                            try { api.Start(); }
+                            finally { nextStart = 0; }
+                            Snapshot verify = api.Read();
+                            if (!verify.Online) throw new IOException("回滚后的 Basalt 启动后未上线");
+                            if (!String.IsNullOrEmpty(verify.EngineVersion) &&
+                                ReleaseInstaller.CompareVersions(verify.EngineVersion, backup.FromVersion) != 0)
+                                throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
+                                    "）与回滚目标版本（" + backup.FromVersion + "）不一致");
+                            if (keepPaused) restorePauseIfNeeded();
+                        },
+                        () => {
+                            enteredRollback = true;
+                            Snapshot live = api.Read();
+                            if (live.Online)
+                            {
+                                try { api.Pause(live); live = api.Read(); }
+                                catch (Exception) { }
+                                if (live.Online) api.Stop(live);
+                            }
+                            store.Owner = null;
+                        },
+                        () => {
+                            enteredRollback = true;
+                            startAndRestoreState();
+                        });
+                }
+                catch
+                {
+                    if (!enteredRollback && wasOnline)
+                    {
+                        try
+                        {
+                            Snapshot probe = api.Read();
+                            if (!probe.Online) startAndRestoreState();
+                        }
+                        catch (Exception) { }
+                    }
+                    throw;
+                }
+
+                restoredVersion = backup.FromVersion;
+                knownVersion = backup.FromVersion;
                 Snapshot finalSnap = api.Read();
                 store.SyncModels(finalSnap);
                 long doneAt = seconds();

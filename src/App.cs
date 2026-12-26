@@ -12,8 +12,8 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Basalt 本地模型")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接与安全升级")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接、安全升级与版本回滚")]
 
 namespace BasaltTray
 {
@@ -30,7 +30,8 @@ namespace BasaltTray
         AutorunToggleFault,
         SettingsReadFault,
         BrowserOpenFault,
-        UpdateApplyFault
+        UpdateApplyFault,
+        RollbackApplyFault
     }
 
     /// <summary>
@@ -57,6 +58,9 @@ namespace BasaltTray
                             if (!String.IsNullOrWhiteSpace(existing)) lines.Add(existing.Trim());
                     }
                     string exName = ex == null ? "None" : ex.GetType().Name;
+                    var apiEx = ex as BasaltApiException;
+                    if (apiEx != null && apiEx.StatusCode > 0)
+                        exName += ":" + apiEx.StatusCode;
                     lines.Add(DateTime.Now.ToString("s") + " " + stage + " " + code + " " + exName);
                     while (lines.Count > MaxEntries) lines.RemoveAt(0);
                     string joined = String.Join(Environment.NewLine, lines.ToArray());
@@ -224,6 +228,35 @@ namespace BasaltTray
             else Begin(applyIntent, false);
         }
 
+        private void RequestRollback()
+        {
+            if (exiting) return;
+            var snap = updater.Snapshot(current.Data.EngineVersion);
+            if (snap.Phase != UpdatePhase.ConfirmingRollback || String.IsNullOrEmpty(snap.RollbackBackupDir))
+                return;
+            if (acting != ActionKind.None || queued != null)
+            {
+                updater.MarkRollbackDeferred("等待当前操作完成后可再次确认");
+                return;
+            }
+            if (!current.CanApplyUpdate)
+            {
+                string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后重试" :
+                    current.Mode == Mode.External ? "请先恢复或停止外部暂停的服务后再回滚" :
+                    "请在当前任务结束后重试";
+                updater.MarkRollbackDeferred(reason);
+                return;
+            }
+            var rbIntent = current.WithAction(ActionKind.RollbackUpdate, snap.RollbackVersion);
+            acting = ActionKind.RollbackUpdate;
+            selection = snap.RollbackVersion;
+            updater.MarkRollingBack();
+            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在回滚 Basalt 至 v" + snap.RollbackVersion + "…"));
+            if (menu != null && menu.Window.IsVisible) Paint();
+            if (working) { applyQueued = true; queued = rbIntent; }
+            else Begin(rbIntent, false);
+        }
+
         private void Open(System.Drawing.Point point)
         {
             if (exiting) return;
@@ -264,6 +297,8 @@ namespace BasaltTray
                 menu.ConfirmUnsignedUpdate += () => updater.BeginPrepare(true);
                 menu.ApplyReadyUpdate += () => RequestApplyUpdate(false);
                 menu.CancelUpdate += () => updater.Cancel();
+                menu.RequestRollbackPrompt += () => updater.PromptRollback(current.Data.EngineVersion);
+                menu.ConfirmRollback += () => RequestRollback();
                 menu.SelectLocalUpdate += path => updater.SelectLocalArchive(path, current.Data.EngineVersion);
                 menu.Panel += delegate {
                     if (acting != ActionKind.None) return;
@@ -310,10 +345,22 @@ namespace BasaltTray
             if (!current.Data.Online) return;
             try
             {
-                using (Process.Start(new ProcessStartInfo(Paths.BaseUrl) { UseShellExecute = true })) { }
+                string panelUrl = Basalt.ResolvePanelUrl(Paths.Config);
+                using (Process.Start(new ProcessStartInfo(panelUrl) { UseShellExecute = true })) { }
                 menu.Hide();
             }
             catch (Exception ex) { Warn("浏览器未能打开，请检查默认浏览器。", ErrorCode.BrowserOpenFault, ex); }
+        }
+
+        private static string ExtractUserDiagnostic(Exception ex)
+        {
+            if (ex == null) return null;
+            if (ex is BasaltApiException || ex is InvalidDataException || ex is InvalidOperationException)
+            {
+                string msg = (ex.Message ?? "").Trim();
+                if (msg.Length > 0 && msg.Length <= 180) return msg;
+            }
+            return null;
         }
 
         // 始终只有一次后台调用。轮询期间点击的意图保留，执行前仍需再验实例与归属。
@@ -324,7 +371,8 @@ namespace BasaltTray
             working = true;
             if (atLogin) acting = ActionKind.Start;
             bool isUpgrade = click != null && click.Action == ActionKind.ApplyUpdate;
-            UpdateStatus upSnap = isUpgrade ? updater.Snapshot(current.Data.EngineVersion) : null;
+            bool isRollback = click != null && click.Action == ActionKind.RollbackUpdate;
+            UpdateStatus upSnap = (isUpgrade || isRollback) ? updater.Snapshot(current.Data.EngineVersion) : null;
             Dictionary<string, string> hashes = isUpgrade ? updater.GetStagedHashes() : null;
 
             Task.Run(() => {
@@ -339,6 +387,15 @@ namespace BasaltTray
                         upSnap.TargetVersion, minDriver, allowSame, upSnap.StagedDir, hashes, out deferred);
                     return new StepOutcome { Result = res, DeferredReason = deferred, UpgradedTo = deferred == null ? upSnap.TargetVersion : null };
                 }
+                if (isRollback)
+                {
+                    if (upSnap == null || String.IsNullOrEmpty(upSnap.RollbackBackupDir))
+                        throw new InvalidOperationException("未找到可回退的受管升级备份");
+                    string restoredVer, deferred;
+                    View res = control.ApplyRollback(updateEnv, Paths.Root, Paths.Config,
+                        upSnap.RollbackBackupDir, out restoredVer, out deferred);
+                    return new StepOutcome { Result = res, DeferredReason = deferred, RolledBackTo = deferred == null ? restoredVer : null };
+                }
                 try
                 {
                     return new StepOutcome { Result = control.Step(click, atLogin) };
@@ -348,10 +405,12 @@ namespace BasaltTray
                     ErrorCode code = click == null ? ErrorCode.StatusPollFault :
                         (click.Action == ActionKind.SelectModel ? ErrorCode.ModelSwitchFault : ErrorCode.ServiceControlFault);
                     ErrorLog.Record(Paths.Home, click == null ? "状态" : "操作", code, ex);
+                    string diag = click != null ? ExtractUserDiagnostic(ex) : null;
                     return new StepOutcome {
+                        ActionNotice = diag,
                         Result = View.Error(click == null ?
                             "无法确认服务状态，暂不操作，稍后自动重试" :
-                            "操作未确认，正在重新核对服务状态")
+                            (diag ?? "操作未确认，正在重新核对服务状态"))
                     };
                 }
             }).ContinueWith(done => Dispatcher.BeginInvoke(new Action(() => {
@@ -361,11 +420,14 @@ namespace BasaltTray
                 {
                     Exception root = done.Exception != null && done.Exception.InnerException != null
                         ? done.Exception.InnerException : done.Exception;
-                    ErrorLog.Record(Paths.Home, "升级", ErrorCode.UpdateApplyFault, root);
-                    if (isUpgrade) updater.MarkApplyFailed(root != null ? root.Message : "升级过程未完成");
+                    ErrorLog.Record(Paths.Home, isRollback ? "回滚" : "升级",
+                        isRollback ? ErrorCode.RollbackApplyFault : ErrorCode.UpdateApplyFault, root);
+                    if (isUpgrade || isRollback)
+                        updater.MarkApplyFailed(root != null ? root.Message : (isRollback ? "回滚过程未完成" : "升级过程未完成"));
                     acting = ActionKind.None;
                     selection = null;
                     applyQueued = false;
+                    if (menu != null && menu.Window.IsVisible) Paint();
                     Begin(null, false);
                     return;
                 }
@@ -378,22 +440,38 @@ namespace BasaltTray
                     if (outcome.DeferredReason != null) updater.MarkDeferredBusy(outcome.DeferredReason);
                     else if (outcome.UpgradedTo != null) updater.MarkSucceeded(outcome.UpgradedTo);
                 }
+                else if (isRollback)
+                {
+                    applyQueued = false;
+                    if (outcome.DeferredReason != null) updater.MarkRollbackDeferred(outcome.DeferredReason);
+                    else if (outcome.RolledBackTo != null) updater.MarkRollbackSucceeded(outcome.RolledBackTo);
+                }
+                else if (!String.IsNullOrEmpty(outcome.ActionNotice))
+                {
+                    warning = outcome.ActionNotice;
+                    until = clock.ElapsedMilliseconds + 8500;
+                }
 
                 tray.Update(current);
                 if (queued != null)
                 {
                     var next = queued; queued = null; panelQueued = false;
-                    if (!applyQueued && next.Action == ActionKind.ApplyUpdate) updater.MarkApplying();
+                    if (!applyQueued)
+                    {
+                        if (next.Action == ActionKind.ApplyUpdate) updater.MarkApplying();
+                        else if (next.Action == ActionKind.RollbackUpdate) updater.MarkRollingBack();
+                    }
                     Begin(next,false); return;
                 }
                 string selecting = click != null && click.Action == ActionKind.SelectModel ? click.Target : null;
-                if (selecting!=null && (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
+                if (selecting!=null && String.IsNullOrEmpty(outcome.ActionNotice) &&
+                    (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
                     current.Data.Model!=selecting || !current.Data.Loaded))
                 {
                     failedSelection=click;
                     until=clock.ElapsedMilliseconds+8500;
                 }
-                else if (selecting!=null) until=0;
+                else if (selecting!=null && String.IsNullOrEmpty(outcome.ActionNotice)) until=0;
                 acting = ActionKind.None;
                 selection = null;
                 bool visible = menu != null && menu.Window.IsVisible;
@@ -418,6 +496,8 @@ namespace BasaltTray
             internal View Result;
             internal string DeferredReason;
             internal string UpgradedTo;
+            internal string RolledBackTo;
+            internal string ActionNotice;
         }
 
         protected override void OnExit(ExitEventArgs e)

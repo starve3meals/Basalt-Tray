@@ -506,6 +506,100 @@ namespace BasaltTray
                 File.ReadAllText(Path.Combine(basaltRoot, @"serve\user_will_edit_in_11.py")) == "EDITED-BY-USER",
                 "精准清理原始哈希匹配的废弃受管文件，完整保留用户修改过的文件且离线升级保持离线");
 
+            // 受管备份配额保护手工备份测试（反例 C-4）
+            string backupsDir = Path.Combine(basaltRoot, "backups");
+            string manualDir1 = Path.Combine(backupsDir, "chat-media-20261219-180437");
+            string manualDir2 = Path.Combine(backupsDir, "before-qwen-tuning-20261221-094559");
+            string manualJson = Path.Combine(backupsDir, "basalt_config.before-256k.json");
+            Directory.CreateDirectory(manualDir1);
+            Directory.CreateDirectory(manualDir2);
+            File.WriteAllText(Path.Combine(manualDir1, "note.txt"), "USER-MANUAL-1");
+            File.WriteAllText(Path.Combine(manualDir2, "note.txt"), "USER-MANUAL-2");
+            File.WriteAllText(manualJson, "{\"user\":true}");
+
+            // 再升一次 0.12.0 -> 0.13.0，使受管升级备份达到 3 份，验证自动淘汰最老的第 3 份受管备份而手工备份丝毫无损
+            string zip13 = Path.Combine(sandbox, "basalt-v0.13.0-windows-x64.zip");
+            WriteZip(zip13, "basalt-v0.13.0-windows-x64", new Dictionary<string, string> {
+                { "bin/basalt.exe", "EXE-0.13.0" },
+                { "bin/basalt-vision.exe", "VISION-0.13.0" },
+                { "pyproject.toml", "TOML-0.13.0" },
+                { "uv.lock", "LOCK-0.13.0" },
+                { "serve/server.py", "SERVER-0.13.0" },
+                { "serve/only_in_13.py", "NEW-0.13.0" },
+                { "serve/user_edited_in_13.py", "ORIG-0.13.0" }
+            });
+            string stage13 = Path.Combine(storeDir, @"staging\v0.13.0-ok");
+            var hashes13 = ReleaseInstaller.ExtractToStaging(zip13, stage13, CancellationToken.None);
+            r.OnStart = () => {
+                r.DiskVersion = "0.13.0";
+                r.Data.Instance = "server-13";
+                r.Data.EngineVersion = "0.13.0";
+                r.Data.Loaded = false;
+                r.Data.Paused = false;
+            };
+            r.Run(r.Look()); // 先启动离线服务至在线待命（模拟在线升级）
+            r.Data.Instance = "server-12-online";
+            r.Data.EngineVersion = "0.12.0";
+            var up13 = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                "0.13.0", 580, false, stage13, hashes13, out deferred);
+            Check(up13.Data.Online && up13.Data.EngineVersion == "0.13.0", "升级至 v0.13.0 在线就绪");
+
+            var keptManaged = ReleaseInstaller.ListManagedBackups(basaltRoot);
+            Check(keptManaged.Count == 2 && keptManaged[0].ToVersion == "0.13.0" && keptManaged[1].ToVersion == "0.12.0",
+                "自动配额仅保留最近 2 份受管升级备份并淘汰最旧受管备份");
+            Check(File.ReadAllText(Path.Combine(manualDir1, "note.txt")) == "USER-MANUAL-1" &&
+                File.ReadAllText(Path.Combine(manualDir2, "note.txt")) == "USER-MANUAL-2" &&
+                File.Exists(manualJson), "配额淘汰绝不触碰任何用户手工备份目录与配置备份文件");
+
+            // 一键手动回滚验证：校验跨版本拒绝、doctor 失败正向恢复及成功回退至 v0.12.0
+            ManagedBackup candidate12 = ReleaseInstaller.FindRollbackCandidate(basaltRoot, "0.13.0");
+            Check(candidate12 != null && candidate12.FromVersion == "0.12.0", "精确匹配当前 v0.13.0 对应的紧邻备份 v0.12.0");
+            Check(ReleaseInstaller.FindRollbackCandidate(basaltRoot, "0.99.0") == null, "版本不匹配时不暴露跨代回滚");
+
+            // 用户在 0.13.0 修改了 user_edited_in_13.py，回滚时应保留用户修改，仅移除未改动的 only_in_13.py
+            File.WriteAllText(Path.Combine(basaltRoot, @"serve\user_edited_in_13.py"), "USER-CUSTOMIZED-13");
+
+            // 反例：回滚后 doctor 失败时自动正向恢复回 v0.13.0 并拉起原服务
+            string restoredVer;
+            env.FailStepSubstring = "回滚后运行环境诊断";
+            r.OnStart = () => {
+                r.DiskVersion = "0.13.0";
+                r.Data.Instance = "server-13-recovered";
+                r.Data.EngineVersion = "0.13.0";
+                r.Data.Loaded = false;
+            };
+            bool rbRecovered = false;
+            try
+            {
+                r.Engine.ApplyRollback(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                    candidate12.BackupDir, out restoredVer, out deferred);
+            }
+            catch (InvalidOperationException ex)
+            {
+                rbRecovered = ex.Message.Contains("已恢复至原版本 v0.13.0");
+            }
+            env.FailStepSubstring = null;
+            Check(rbRecovered && File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.13.0" &&
+                File.Exists(Path.Combine(basaltRoot, @"serve\only_in_13.py")) && r.Look().Data.Online,
+                "回滚预检失败时自动正向还原回 v0.13.0 且不丢已消费备份");
+
+            // 正向成功回滚 v0.13.0 -> v0.12.0
+            r.OnStart = () => {
+                r.DiskVersion = "0.12.0";
+                r.Data.Instance = "server-12-restored";
+                r.Data.EngineVersion = "0.12.0";
+                r.Data.Loaded = false;
+            };
+            var rolledView = r.Engine.ApplyRollback(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
+                candidate12.BackupDir, out restoredVer, out deferred);
+            Check(deferred == null && restoredVer == "0.12.0" && rolledView.Data.Online &&
+                rolledView.Data.EngineVersion == "0.12.0" &&
+                File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.12.0" &&
+                File.Exists(Path.Combine(basaltRoot, @"serve\only_in_12.py")) &&
+                !File.Exists(Path.Combine(basaltRoot, @"serve\only_in_13.py")) &&
+                File.ReadAllText(Path.Combine(basaltRoot, @"serve\user_edited_in_13.py")) == "USER-CUSTOMIZED-13",
+                "持锁一键回滚成功恢复 v0.12.0 文件与服务，清理未改新增项并保护用户手改文件");
+
             string trackedInDrive = Path.Combine(storeDir, "release-files.json");
             if (File.Exists(trackedInDrive)) File.Delete(trackedInDrive);
         }
@@ -565,26 +659,34 @@ namespace BasaltTray
                 "拒绝非目标进程与非物理适配器后缀");
 
             var raw = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
-                "{\"service\":\"basalt\",\"engine\":\"0.10.0\",\"started\":1500,\"model\":\"m1\",\"loaded\":false," +
+                "{\"service\":\"basalt\",\"engine\":\"0.11.0\",\"started\":1500,\"model\":\"m1\",\"loaded\":false," +
                 "\"loading\":false,\"activity\":{\"requests\":1,\"in_flight\":0,\"last_request_at\":0}," +
+                "\"machine\":{\"gpu\":{\"used_mib\":22042,\"total_mib\":24463,\"temp_c\":54},\"ram\":{\"used_gib\":37.5,\"total_gib\":63.4}}," +
                 "\"vision\":{\"enabled\":true,\"available\":false,\"error\":\"missing FFmpeg\"}," +
                 "\"startup\":{\"state\":\"ready\",\"failed\":[{\"model\":\"m2\",\"error\":\"bad weights\"}]}," +
-                "\"models\":[{\"id\":\"m1\",\"created\":1500,\"status\":{\"value\":\"unloaded\"},\"context_length\":8192," +
-                "\"architecture\":{\"input_modalities\":[\"text\",\"image\",\"video\"]}}," +
+                "\"models\":[{\"id\":\"m1\",\"created\":1500,\"status\":{\"value\":\"unloaded\"},\"context_length\":65536," +
+                "\"architecture\":{\"input_modalities\":[\"text\",\"image\",\"video\"]}," +
+                "\"reasoning\":{\"supported_efforts\":[\"xhigh\",\"high\",\"low\",\"none\"],\"default_effort\":\"high\"}}," +
                 "{\"id\":\"m2\",\"created\":1501,\"status\":{\"value\":\"failed\"},\"context_length\":4096}]}");
             Snapshot parsed = Basalt.Parse(raw, "10-20");
-            Check(parsed.EngineVersion == "0.10.0" && parsed.VisionWarning == "missing FFmpeg" &&
-                parsed.Find("m1").Video && parsed.Find("m2").Error == "bad weights",
-                "解析引擎版本、视频模态、视觉警告与模型启动错误");
+            Check(parsed.EngineVersion == "0.11.0" && parsed.VisionWarning == "missing FFmpeg" &&
+                parsed.HasRam && Math.Abs(parsed.RamUsedGiB - 37.5) < 0.01 && Math.Abs(parsed.RamTotalGiB - 63.4) < 0.01 &&
+                parsed.Find("m1").Video && parsed.Find("m1").ReasoningEfforts.Length == 4 &&
+                parsed.Find("m1").DefaultEffort == "high" && parsed.Find("m2").Error == "bad weights",
+                "解析引擎版本、主机 RAM、推理思考档位、视频模态、视觉警告与模型启动错误");
 
             string logHome = Path.Combine(sandbox, "LogHome");
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 14; i++)
                 ErrorLog.Record(logHome, "操作", ErrorCode.ServiceControlFault, new InvalidDataException("不落盘的内部详情 " + i));
+            ErrorLog.Record(logHome, "操作", ErrorCode.ModelSwitchFault,
+                new BasaltApiException(503, "secret pagefile detail", "服务暂未就绪：secret pagefile detail"));
             string logPath = Path.Combine(logHome, "last-error.txt");
             string[] lines = File.ReadAllLines(logPath, Encoding.UTF8);
             Check(lines.Length == 10 && new FileInfo(logPath).Length <= 2048 &&
-                lines[9].Contains("ServiceControlFault") && !File.ReadAllText(logPath).Contains("不落盘"),
-                "定长 10 条环形错误码日志且不泄露异常消息正文");
+                lines[9].Contains("BasaltApiException:503") &&
+                !File.ReadAllText(logPath).Contains("不落盘") &&
+                !File.ReadAllText(logPath).Contains("secret"),
+                "定长 10 条环形错误码日志仅记录 HTTP 状态码且绝不泄露响应消息正文");
         }
 
         private static void MaintenanceFlyoutScenarios()
@@ -723,8 +825,112 @@ namespace BasaltTray
                 Click(f.Part<Button>("ConfirmResume"));
                 Check(executed != null && executed.Confirmed && executed.Mode == Mode.External &&
                     executed.Action == ActionKind.Resume, "确认后提交受控接管恢复意图");
+
+                // 验证外部暂停且显存读数缺失时的提示补全
+                var extNoMem = new View(Mode.External, ActionKind.Resume,
+                    new Snapshot { Instance = "srv-ext2", Model = "qwen4-35b-a3b", Paused = true }, "由其他程序暂停");
+                f.Display(extNoMem);
+                Click(f.Part<Button>("Primary"));
+                Check(f.Part<TextBlock>("Hint").Text.Contains("可用显存未知"), "外部暂停无显存读数时明确标明可用显存未知");
+                Click(f.Part<Button>("CancelResume"));
+
+                // 验证 v1.3.0 主机 RAM 展示、配置变更待重启提醒、未登记权重提示与一键回滚二次确认（浅深双外观预览）
+                var v130Snap = new Snapshot {
+                    Instance = "srv-v130", Model = "qwen4-35b-a3b", EngineVersion = "0.11.0",
+                    Loaded = true, Used = 22042, Total = 24463, Temperature = 54,
+                    RamUsedGiB = 37.5, RamTotalGiB = 63.4,
+                    ConfigChanged = true,
+                    UnregisteredPacks = new[] { "DeepSeek-R1-NVFP4.basalt" }
+                };
+                var v130View = new View(Mode.Ready, ActionKind.Pause, v130Snap, "约 18 分钟后自动卸载");
+                int rollbackPrompts = 0, rollbackConfirms = 0;
+                f.RequestRollbackPrompt += () => rollbackPrompts++;
+                f.ConfirmRollback += () => rollbackConfirms++;
+
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.11.0",
+                    Phase = UpdatePhase.UpToDate,
+                    RollbackVersion = "0.10.0",
+                    RollbackBackupDir = @"D:\Basalt\backups\v0.10.0-before-0.11.0-20261225-213839",
+                    Message = "当前已是最新版本 v0.11.0"
+                });
+                f.Theme(false);
+                f.Display(v130View);
+                win.UpdateLayout();
+                double baseHeight = win.ActualHeight;
+                Check(f.Part<Grid>("RamRow").IsVisible &&
+                    f.Part<TextBlock>("RamUsed").Text == "37.5" &&
+                    f.Part<TextBlock>("RamCapacity").Text == "/ 63.4 GiB" &&
+                    f.Part<TextBlock>("ServiceCaption").Text == "配置已改 · 需重启",
+                    "主卡片同屏展示系统内存且服务管理行提示配置变更需重启");
+                Click(f.Part<Button>("ServiceMenu"));
+                Check(f.Part<TextBlock>("ServiceHint").IsVisible &&
+                    f.Part<TextBlock>("ServiceHint").Text.Contains("DeepSeek-R1-NVFP4.basalt"),
+                    "展开服务管理同步展示配置变更与未登记权重提示");
+                Keyboard.ClearFocus();
+                Capture(f, "light-v130-ram-config");
+                f.Theme(true);
+                Capture(f, "dark-v130-ram-config");
+
+                // 切换到版本更新抽屉验证回滚按钮与原位二次确认
+                Click(f.Part<Button>("UpdateMenu"));
+                win.UpdateLayout();
+                Check(f.Part<Button>("UpdateRollback").IsVisible &&
+                    (string)f.Part<Button>("UpdateRollback").Content == "回滚 v0.10.0",
+                    "存在匹配备份时展示回滚上一版本按钮");
+                Click(f.Part<Button>("UpdateRollback"));
+                Check(rollbackPrompts == 1, "点击回滚触发二次确认状态切换请求");
+
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.11.0",
+                    TargetVersion = "0.10.0",
+                    RollbackVersion = "0.10.0",
+                    RollbackBackupDir = @"D:\Basalt\backups\v0.10.0-before-0.11.0-20261225-213839",
+                    Phase = UpdatePhase.ConfirmingRollback,
+                    Message = "确认停机并将 Basalt 回退至备份版本 v0.10.0？"
+                });
+                win.UpdateLayout();
+                Check(!f.Part<Button>("UpdateRollback").IsVisible &&
+                    (string)f.Part<Button>("UpdatePrimary").Content == "确认回滚" &&
+                    (string)f.Part<Button>("UpdateSecondary").Content == "取消",
+                    "进入回滚二次确认界面");
+                f.Theme(false);
+                Keyboard.ClearFocus();
+                Capture(f, "light-v130-rollback-confirm");
+                f.Theme(true);
+                Capture(f, "dark-v130-rollback-confirm");
+                Click(f.Part<Button>("UpdatePrimary"));
+                Check(rollbackConfirms == 1, "显式点击确认回滚后才派发回滚执行动作");
+
+                // 验证含 RAM 行时切换恢复确认不改变窗口总高（反例 C-5）
+                SetDrawerNoneForCheck(f, win);
+                var lowWithRam = new View(Mode.Paused, ActionKind.Resume, new Snapshot {
+                    Instance = "srv-v130", Model = "qwen4-35b-a3b", Paused = true,
+                    Used = 20000, Total = 24463, Temperature = 48,
+                    RamUsedGiB = 18.2, RamTotalGiB = 63.4
+                }, "已释放约 20.0 GiB") { Receipt = new Claim { Since = 100, Before = 21000, After = 500 } };
+                f.Display(lowWithRam);
+                win.UpdateLayout();
+                double pausedHeightWithRam = win.ActualHeight;
+                Check(Math.Abs(pausedHeightWithRam - baseHeight) < 0.5, "增加系统内存行后卡片与窗口基准高度保持恒定");
+                Click(f.Part<Button>("Primary"));
+                win.UpdateLayout();
+                Check(f.Part<Grid>("Question").IsVisible && !f.Part<Grid>("Readings").IsVisible &&
+                    Math.Abs(win.ActualHeight - pausedHeightWithRam) < 0.5,
+                    "含系统内存读数时进入二次确认窗口高度仍零抖动");
+                Click(f.Part<Button>("CancelResume"));
             }
             finally { f.AllowClose = true; win.Close(); }
+        }
+
+        private static void SetDrawerNoneForCheck(Flyout f, Window win)
+        {
+            if (f.Part<Border>("UpdateBox").IsVisible || f.Part<Border>("ServiceBox").IsVisible ||
+                f.Part<Border>("Options").IsVisible)
+            {
+                PressEscape(win);
+                if (f.Part<Border>("UpdateBox").IsVisible) PressEscape(win);
+            }
         }
 
         private static void UpdaterScenarios()

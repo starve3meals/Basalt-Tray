@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import plugin from "../opencode/basalt-tray.js"
 
-test("同一会话按请求选模，手选始终优先，失败不改投", async t => {
+test("同一会话按请求选模，手选始终优先，失败不改投，并同步推理档位与视频模态", async t => {
   const root = mkdtempSync(join(tmpdir(), "basalt-test-"))
   const previous = process.env.LOCALAPPDATA
   process.env.LOCALAPPDATA = root
@@ -16,8 +16,17 @@ test("同一会话按请求选模，手选始终优先，失败不改投", async
   })
   const file = join(root, "BasaltTray", "models.json")
   const rows = [
-    { id: "first", image: true, available: true, context: 1048576 },
+    {
+      id: "first",
+      image: true,
+      video: true,
+      reasoning: ["xhigh", "high", "low", "none"],
+      defaultEffort: "high",
+      available: true,
+      context: 1048576,
+    },
     { id: "second", image: false, available: true, context: 8192 },
+    { id: "third-thinker", image: true, video: false, reasoning: ["high", "low"], available: true, context: 131072 },
   ]
   mkdirSync(join(root, "BasaltTray"))
   const publish = (selected, models = rows) =>
@@ -50,24 +59,56 @@ test("同一会话按请求选模，手选始终优先，失败不改投", async
       },
     },
   })
-  async function route(kind = "primary", id = "tray-follow", providerID = "basalt") {
-    const e = { model: { providerID, id }, kind }
+  async function routeFull(kind = "primary", id = "tray-follow", providerID = "basalt", variant = undefined) {
+    const e = { model: variant ? { providerID, id, variant } : { providerID, id }, kind }
     await hook(e)
     assert.equal(e.model.providerID, providerID)
-    return e.model.id
+    return e.model
   }
+  async function route(kind = "primary", id = "tray-follow", providerID = "basalt") {
+    return (await routeFull(kind, id, providerID)).id
+  }
+
   await assert.rejects(route(), /记录/)
   publish("first")
   for (const kind of ["primary", "title", "compaction", "generate"]) assert.equal(await route(kind), "first")
   assert.equal(reloads, 1)
   assert.equal(drafts.get("tray-follow").limit.output, 32000)
-  assert.deepEqual(drafts.get("tray-follow").capabilities.input, ["text", "image"])
+  assert.deepEqual(drafts.get("tray-follow").capabilities.input, ["text", "image", "video"])
+  assert.deepEqual(drafts.get("tray-follow").variants, [
+    { id: "xhigh", settings: { reasoningEffort: "xhigh" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "none", settings: { reasoningEffort: "none" } },
+  ])
+  assert.equal(drafts.get("tray-follow").experimental?.defaultVariant, "high")
+
+  // 支持推理档位变体无损透传，未知变体自动剥离防报错
+  assert.deepEqual(await routeFull("primary", "tray-follow", "basalt", "xhigh"), {
+    providerID: "basalt",
+    id: "first",
+    variant: "xhigh",
+  })
+  assert.deepEqual(await routeFull("primary", "tray-follow", "basalt", "unsupported-tier"), {
+    providerID: "basalt",
+    id: "first",
+  })
+
+  // 未显式配置 limit.output 的推理模型默认给 32768 上限
+  assert.equal(drafts.get("third-thinker").limit.output, 32768)
+
+  // 切换到旧格式（无 video / reasoning 字段）的非推理模型时向后兼容，且自动剥离旧会话携带的推理变体
   publish("second")
-  assert.equal(await route(), "second")
+  assert.deepEqual(await routeFull("primary", "tray-follow", "basalt", "xhigh"), {
+    providerID: "basalt",
+    id: "second",
+  })
   assert.equal(reloads, 2)
   assert.equal(drafts.get("tray-follow").limit.context, 8192)
   assert.equal(drafts.get("tray-follow").limit.output, 4096)
   assert.deepEqual(drafts.get("second").capabilities.input, ["text"])
+  assert.equal(drafts.get("second").variants, undefined)
+
   assert.equal(await route("primary", "first"), "first")
   assert.equal(await route("primary", "fixed", "google"), "fixed")
   publish("missing")
@@ -75,6 +116,10 @@ test("同一会话按请求选模，手选始终优先，失败不改投", async
   publish("second", [{ ...rows[1], available: false }])
   await assert.rejects(route(), /不可用/)
   publish("first", [rows[0], rows[0]])
+  await assert.rejects(route(), /记录/)
+  publish("first", [{ ...rows[0], reasoning: ["bad/inject"] }])
+  await assert.rejects(route(), /记录/)
+  publish("first", [{ ...rows[0], defaultEffort: "not-in-list" }])
   await assert.rejects(route(), /记录/)
   publish("first")
   provider.settings.baseURL = "https://example.invalid"

@@ -17,7 +17,7 @@ using System.Web.Script.Serialization;
 namespace BasaltTray
 {
     /// <summary>
-    /// 表示 Basalt 升级流程所处的阶段。
+    /// 表示 Basalt 升级或版本回退流程所处的阶段。
     /// </summary>
     internal enum UpdatePhase
     {
@@ -29,8 +29,27 @@ namespace BasaltTray
         Preparing,
         ReadyToApply,
         Applying,
+        ConfirmingRollback,
+        RollingBack,
         Succeeded,
         Failed
+    }
+
+    /// <summary>
+    /// 描述磁盘上经过清单结构与原件路径核验的受管升级备份。
+    /// </summary>
+    internal sealed class ManagedBackup
+    {
+        internal string BackupDir = "";
+        internal string FolderName = "";
+        internal string FromVersion = "";
+        internal string ToVersion = "";
+        internal string Stamp = "";
+        internal Dictionary<string, string> OldHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        internal Dictionary<string, string> TargetHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        internal string[] Changed = new string[0];
+        internal string[] Added = new string[0];
+        internal string[] Removed = new string[0];
     }
 
     /// <summary>
@@ -50,7 +69,7 @@ namespace BasaltTray
     }
 
     /// <summary>
-    /// 供界面渲染的无锁升级状态快照。
+    /// 供界面渲染的无锁升级与回滚状态快照。
     /// </summary>
     internal sealed class UpdateStatus
     {
@@ -62,6 +81,8 @@ namespace BasaltTray
         internal string Message = "";
         internal string StagedDir;
         internal ReleaseAsset Candidate;
+        internal string RollbackVersion = "";
+        internal string RollbackBackupDir;
 
         internal UpdateStatus Clone()
         {
@@ -118,7 +139,7 @@ namespace BasaltTray
             if (!IsTrustedHost(uri)) throw new InvalidDataException("拒绝访问非官方发布地址");
             var req = (HttpWebRequest)WebRequest.Create(uri);
             req.Method = "GET";
-            req.UserAgent = "BasaltTray/1.2";
+            req.UserAgent = "BasaltTray/1.3";
             req.AllowAutoRedirect = false;
             req.Timeout = 15000;
             req.ReadWriteTimeout = 30000;
@@ -921,9 +942,11 @@ namespace BasaltTray
 
             var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             string manifestJson = serializer.Serialize(new {
+                generator = "basalt-tray",
                 from = fromTag,
                 to = toVersion,
                 files = oldDiskHashes,
+                toFiles = effectiveStaged,
                 changed = changed.ToArray(),
                 added = added.ToArray(),
                 removed = removed.ToArray()
@@ -1010,12 +1033,453 @@ namespace BasaltTray
                 throw new InvalidOperationException("升级失败：" + failure.Message + "；" + rollbackNote, failure);
             }
 
-            // 新版引擎与服务已完全就绪后再持久化清单与清理暂存目录，辅助元数据异常不推翻已上线的新服务。
+            // 新版引擎与服务已完全就绪后再持久化清单、清理暂存目录并按配额淘汰旧受管备份，辅助元数据异常不推翻已上线的新服务。
             try { SaveManagedFiles(storeDir, toVersion, effectiveStaged); }
             catch (Exception) { }
             try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true); }
             catch (IOException) { }
+            try { PruneManagedBackups(basaltRoot, 2); }
+            catch (Exception) { }
             return backupDir;
+        }
+
+        private static bool IsDigits(string text, int start, int len)
+        {
+            if (start < 0 || start + len > text.Length) return false;
+            for (int i = 0; i < len; i++)
+            {
+                char c = text[start + i];
+                if (c < '0' || c > '9') return false;
+            }
+            return true;
+        }
+
+        private static bool TryParseManagedBackupFolderName(string folderName, out string fromVer, out string toVer, out string stamp)
+        {
+            fromVer = ""; toVer = ""; stamp = "";
+            if (String.IsNullOrEmpty(folderName) || !folderName.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                return false;
+            const string mid = "-before-";
+            int midAt = folderName.IndexOf(mid, StringComparison.Ordinal);
+            if (midAt <= 1) return false;
+            string left = folderName.Substring(1, midAt - 1);
+            string rest = folderName.Substring(midAt + mid.Length);
+            // 匹配尾部 -yyyyMMdd-HHmmss 或冲突随机后缀 -yyyyMMdd-HHmmss-xxxxxx
+            int stampDash = -1;
+            for (int i = 1; i <= rest.Length - 16; i++)
+            {
+                if (rest[i] == '-' && IsDigits(rest, i + 1, 8) && rest[i + 9] == '-' && IsDigits(rest, i + 10, 6))
+                {
+                    int tailStart = i + 16;
+                    if (tailStart == rest.Length ||
+                        (rest[tailStart] == '-' && rest.Length - tailStart - 1 >= 4 && rest.Length - tailStart - 1 <= 12))
+                    {
+                        stampDash = i;
+                        break;
+                    }
+                }
+            }
+            if (stampDash <= 0) return false;
+            string rightVer = rest.Substring(0, stampDash);
+            if (rightVer.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                rightVer = rightVer.Substring(1);
+            int[] p1, p2;
+            if (!TryParseVersion(left, out p1) || !TryParseVersion(rightVer, out p2))
+                return false;
+            if (CompareVersions(rightVer, left) <= 0) return false;
+            fromVer = left;
+            toVer = rightVer;
+            stamp = rest.Substring(stampDash + 1, 15);
+            return true;
+        }
+
+        private static bool TryParseManagedPathArray(object raw, bool allowMissing, out string[] paths)
+        {
+            paths = new string[0];
+            if (raw == null) return allowMissing;
+            var list = raw as IList;
+            if (list == null || list.Count > MaxZipEntries) return false;
+            var clean = new List<string>(list.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object item in list)
+            {
+                string s = item as string;
+                if (String.IsNullOrWhiteSpace(s)) return false;
+                string norm = s.Replace('\\', '/');
+                if (!IsAllowedManagedPath(norm) || !seen.Add(norm)) return false;
+                clean.Add(norm);
+            }
+            paths = clean.ToArray();
+            return true;
+        }
+
+        private static Dictionary<string, string> ParseOptionalHashMap(object raw)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var dict = raw as Dictionary<string, object>;
+            if (dict == null) return map;
+            foreach (var kv in dict)
+            {
+                string norm = (kv.Key ?? "").Replace('\\', '/');
+                string hash = kv.Value as string;
+                if (IsAllowedManagedPath(norm) && IsHex64(hash))
+                    map[norm] = hash.ToLowerInvariant();
+            }
+            return map;
+        }
+
+        private static void RejectReparsePointsInSubtree(string rootDir, string dir)
+        {
+            RejectReparsePoints(rootDir, dir);
+            foreach (string file in Directory.GetFiles(dir, "*", SearchOption.TopDirectoryOnly))
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("备份目录内存在重解析点文件");
+            foreach (string sub in Directory.GetDirectories(dir, "*", SearchOption.TopDirectoryOnly))
+                RejectReparsePointsInSubtree(rootDir, sub);
+        }
+
+        /// <summary>
+        /// 校验并加载单个受管升级备份目录；任何非托盘受管命名、缺少清单或路径越界的手工备份均安全返回 false。
+        /// </summary>
+        internal static bool TryLoadManagedBackup(string basaltRoot, string backupDir, out ManagedBackup backup)
+        {
+            backup = null;
+            try
+            {
+                if (String.IsNullOrWhiteSpace(basaltRoot) || String.IsNullOrWhiteSpace(backupDir) ||
+                    !Directory.Exists(backupDir))
+                    return false;
+                RejectReparsePoints(basaltRoot, backupDir);
+                string folderName = Path.GetFileName(backupDir.TrimEnd('\\', '/'));
+                string dirFrom, dirTo, stamp;
+                if (!TryParseManagedBackupFolderName(folderName, out dirFrom, out dirTo, out stamp))
+                    return false;
+
+                string filesDir = Path.Combine(backupDir, "files");
+                string mfPath = Path.Combine(backupDir, "manifest.json");
+                if (!Directory.Exists(filesDir) || !File.Exists(mfPath)) return false;
+                RejectReparsePoints(basaltRoot, filesDir);
+                RejectReparsePoints(basaltRoot, mfPath);
+                long mfLen = new FileInfo(mfPath).Length;
+                if (mfLen <= 0 || mfLen > 4 * 1024 * 1024) return false;
+
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var doc = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(mfPath, Encoding.UTF8));
+                if (doc == null) return false;
+
+                string mfFrom = (doc.ContainsKey("from") ? doc["from"] as string : null) ?? "";
+                string mfTo = (doc.ContainsKey("to") ? doc["to"] as string : null) ?? "";
+                mfFrom = mfFrom.Trim().TrimStart('v', 'V');
+                mfTo = mfTo.Trim().TrimStart('v', 'V');
+                int[] p1, p2;
+                if (!TryParseVersion(mfFrom, out p1) || !TryParseVersion(mfTo, out p2)) return false;
+                if (CompareVersions(mfFrom, dirFrom) != 0 || CompareVersions(mfTo, dirTo) != 0) return false;
+
+                var rawFiles = doc.ContainsKey("files") ? doc["files"] as Dictionary<string, object> : null;
+                if (rawFiles == null) return false;
+                var oldHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in rawFiles)
+                {
+                    string norm = (kv.Key ?? "").Replace('\\', '/');
+                    string hash = kv.Value as string;
+                    if (!IsAllowedManagedPath(norm) || !IsHex64(hash)) return false;
+                    oldHashes[norm] = hash.ToLowerInvariant();
+                }
+
+                string[] changed, added, removed;
+                if (!TryParseManagedPathArray(doc.ContainsKey("changed") ? doc["changed"] : null, false, out changed) ||
+                    !TryParseManagedPathArray(doc.ContainsKey("added") ? doc["added"] : null, false, out added) ||
+                    !TryParseManagedPathArray(doc.ContainsKey("removed") ? doc["removed"] : null, true, out removed))
+                    return false;
+                if (changed.Length == 0 && removed.Length == 0 && added.Length == 0) return false;
+
+                foreach (string rel in changed.Concat(removed))
+                {
+                    if (!oldHashes.ContainsKey(rel)) return false;
+                    string savedFile = Path.Combine(filesDir, rel.Replace('/', '\\'));
+                    if (!File.Exists(savedFile)) return false;
+                    RejectReparsePoints(basaltRoot, savedFile);
+                }
+
+                object targetMapRaw = doc.ContainsKey("toFiles") ? doc["toFiles"]
+                    : (doc.ContainsKey("installed") ? doc["installed"] : null);
+                backup = new ManagedBackup {
+                    BackupDir = Path.GetFullPath(backupDir),
+                    FolderName = folderName,
+                    FromVersion = mfFrom,
+                    ToVersion = mfTo,
+                    Stamp = stamp,
+                    OldHashes = oldHashes,
+                    TargetHashes = ParseOptionalHashMap(targetMapRaw),
+                    Changed = changed,
+                    Added = added,
+                    Removed = removed
+                };
+                return true;
+            }
+            catch (Exception)
+            {
+                backup = null;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 按时间降序枚举 `backups` 下所有受管升级备份（自动跳过用户手工目录与独立配置备份文件）。
+        /// </summary>
+        internal static List<ManagedBackup> ListManagedBackups(string basaltRoot)
+        {
+            var list = new List<ManagedBackup>();
+            try
+            {
+                if (String.IsNullOrWhiteSpace(basaltRoot)) return list;
+                string backupsRoot = Path.Combine(basaltRoot, "backups");
+                if (!Directory.Exists(backupsRoot)) return list;
+                RejectReparsePoints(basaltRoot, backupsRoot);
+                foreach (string dir in Directory.GetDirectories(backupsRoot, "*", SearchOption.TopDirectoryOnly))
+                {
+                    ManagedBackup item;
+                    if (TryLoadManagedBackup(basaltRoot, dir, out item))
+                        list.Add(item);
+                }
+                list.Sort((a, b) => {
+                    int cmp = String.CompareOrdinal(b.Stamp, a.Stamp);
+                    if (cmp != 0) return cmp;
+                    return String.Compare(b.FolderName, a.FolderName, StringComparison.OrdinalIgnoreCase);
+                });
+            }
+            catch (Exception) { }
+            return list;
+        }
+
+        /// <summary>
+        /// 查找可从当前已安装引擎版本一键回退的紧邻上一版受管备份；版本不匹配时返回 null。
+        /// </summary>
+        internal static ManagedBackup FindRollbackCandidate(string basaltRoot, string currentInstalledVersion)
+        {
+            int[] parsed;
+            if (!TryParseVersion(currentInstalledVersion, out parsed)) return null;
+            foreach (ManagedBackup item in ListManagedBackups(basaltRoot))
+                if (CompareVersions(item.ToVersion, currentInstalledVersion) == 0)
+                    return item;
+            return null;
+        }
+
+        /// <summary>
+        /// 仅在受管升级备份集合内保留最近 `keepCount` 份备份，绝不触碰任何非受管手工备份目录或配置文件。
+        /// </summary>
+        internal static int PruneManagedBackups(string basaltRoot, int keepCount = 2)
+        {
+            if (keepCount < 1) throw new ArgumentOutOfRangeException("keepCount");
+            var managed = ListManagedBackups(basaltRoot);
+            int removedCount = 0;
+            for (int i = keepCount; i < managed.Count; i++)
+            {
+                string dir = managed[i].BackupDir;
+                try
+                {
+                    RejectReparsePointsInSubtree(basaltRoot, dir);
+                    Directory.Delete(dir, true);
+                    removedCount++;
+                }
+                catch (Exception) { }
+            }
+            return removedCount;
+        }
+
+        private static Dictionary<string, string> LoadVerifiedManagedFilesForVersion(string storeDir, string expectedVersion)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+            string trackedFile = Path.Combine(storeDir, "release-files.json");
+            if (!File.Exists(trackedFile)) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var doc = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(trackedFile, Encoding.UTF8));
+                string recordedVer = doc != null && doc.ContainsKey("version") ? doc["version"] as string : null;
+                int[] p;
+                if (!String.IsNullOrEmpty(expectedVersion) &&
+                    (!TryParseVersion(recordedVer, out p) || CompareVersions(recordedVer, expectedVersion) != 0))
+                    return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                return ParseOptionalHashMap(doc != null && doc.ContainsKey("files") ? doc["files"] : null);
+            }
+            catch (Exception)
+            {
+                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        /// <summary>
+        /// 在显卡互斥锁内将受管备份原件经 SHA-256 全量复核后原子还原至 `basaltRoot`，同步依赖并验证旧版服务健康，失败时自动恢复当前版本。
+        /// </summary>
+        internal static void ApplyRollback(
+            IUpdateEnv env,
+            string basaltRoot,
+            string configPath,
+            string storeDir,
+            string currentVersion,
+            string backupDir,
+            Action postVerifyStart,
+            Action stopBeforeForwardRestore,
+            Action forwardRestoreRestart)
+        {
+            RejectReparsePoints(basaltRoot, basaltRoot);
+            ManagedBackup backup;
+            if (!TryLoadManagedBackup(basaltRoot, backupDir, out backup))
+                throw new InvalidDataException("所选备份目录缺失或清单校验未通过");
+            if (CompareVersions(backup.ToVersion, currentVersion) != 0)
+                throw new InvalidOperationException("备份目标基线（v" + backup.ToVersion +
+                    "）与当前运行版本（v" + currentVersion + "）不一致，已拒绝跨版本回滚");
+
+            string uv = env.FindUvExecutable();
+            if (String.IsNullOrEmpty(uv))
+                throw new InvalidOperationException("未找到 uv.exe，无法同步回滚后的 Python 依赖");
+
+            string backupFilesDir = Path.Combine(backup.BackupDir, "files");
+            RejectReparsePointsInSubtree(basaltRoot, backup.BackupDir);
+            // 停机前或改写磁盘前完整核验所有备份原件 SHA-256，杜绝半途发现备份损坏。
+            foreach (string rel in backup.Changed.Concat(backup.Removed))
+            {
+                string savedPath = Path.Combine(backupFilesDir, rel.Replace('/', '\\'));
+                string actualSha = Minisign.Sha256File(savedPath);
+                if (!String.Equals(actualSha, backup.OldHashes[rel], StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("备份原件哈希校验未通过: " + rel);
+            }
+
+            var currentTracked = backup.TargetHashes.Count > 0
+                ? new Dictionary<string, string>(backup.TargetHashes, StringComparer.OrdinalIgnoreCase)
+                : LoadVerifiedManagedFilesForVersion(storeDir, currentVersion);
+
+            var forwardGuardHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var safeAddedDeletes = new List<string>();
+            string guardDir = Path.Combine(storeDir, "rollback-guard-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(guardDir);
+            try
+            {
+                foreach (string rel in backup.Changed.Concat(backup.Removed))
+                {
+                    string diskPath = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                    if (!File.Exists(diskPath)) continue;
+                    RejectReparsePoints(basaltRoot, diskPath);
+                    forwardGuardHashes[rel] = Minisign.Sha256File(diskPath);
+                    string guardCopy = Path.Combine(guardDir, rel.Replace('/', '\\'));
+                    Directory.CreateDirectory(Path.GetDirectoryName(guardCopy));
+                    File.Copy(diskPath, guardCopy, true);
+                }
+
+                foreach (string rel in backup.Added)
+                {
+                    if (rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) &&
+                        rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string diskPath = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                    if (!File.Exists(diskPath)) continue;
+                    RejectReparsePoints(basaltRoot, diskPath);
+                    string expectedAddedSha;
+                    if (!currentTracked.TryGetValue(rel, out expectedAddedSha) || String.IsNullOrEmpty(expectedAddedSha))
+                        continue;
+                    string diskSha = Minisign.Sha256File(diskPath);
+                    if (!String.Equals(diskSha, expectedAddedSha, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    forwardGuardHashes[rel] = diskSha;
+                    string guardCopy = Path.Combine(guardDir, rel.Replace('/', '\\'));
+                    Directory.CreateDirectory(Path.GetDirectoryName(guardCopy));
+                    File.Copy(diskPath, guardCopy, true);
+                    safeAddedDeletes.Add(rel);
+                }
+
+                bool touchedTarget = false;
+                try
+                {
+                    WaitBinariesUnlocked(basaltRoot, 6000);
+                    touchedTarget = true;
+                    foreach (string rel in safeAddedDeletes)
+                    {
+                        string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                        RejectReparsePoints(basaltRoot, dst);
+                        if (File.Exists(dst)) File.Delete(dst);
+                    }
+                    foreach (string rel in backup.Changed.Concat(backup.Removed))
+                    {
+                        string src = Path.Combine(backupFilesDir, rel.Replace('/', '\\'));
+                        string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                        VerifiedAtomicCopy(basaltRoot, src, dst, backup.OldHashes[rel]);
+                    }
+                    ClearPycacheSafe(basaltRoot);
+
+                    string engineExe = Path.Combine(basaltRoot, @"bin\basalt.exe");
+                    string actualBinVer = env.ReadBinaryVersion(engineExe, basaltRoot);
+                    if (String.IsNullOrEmpty(actualBinVer) || CompareVersions(actualBinVer, backup.FromVersion) != 0)
+                        throw new InvalidDataException("回滚后引擎二进制实测版本（" +
+                            (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
+                            "）与备份版本（" + backup.FromVersion + "）不一致");
+
+                    env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "回滚 uv sync 依赖同步");
+                    if (File.Exists(configPath))
+                    {
+                        env.RunChecked(engineExe, "config check \"" + configPath + "\" --json", basaltRoot, 45000, "回滚后配置兼容性检查");
+                        env.RunChecked(engineExe, "doctor --config \"" + configPath + "\" --json", basaltRoot, 60000, "回滚后运行环境诊断");
+                    }
+                    else
+                    {
+                        env.RunChecked(engineExe, "doctor --json", basaltRoot, 60000, "回滚后运行环境诊断");
+                    }
+
+                    if (postVerifyStart != null) postVerifyStart();
+                }
+                catch (Exception failure)
+                {
+                    string recoverNote = "已恢复至原版本 v" + currentVersion;
+                    if (touchedTarget)
+                    {
+                        try
+                        {
+                            if (stopBeforeForwardRestore != null) stopBeforeForwardRestore();
+                            WaitBinariesUnlocked(basaltRoot, 6000);
+                            foreach (string rel in backup.Removed)
+                            {
+                                if (!forwardGuardHashes.ContainsKey(rel))
+                                {
+                                    string dst = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
+                                    if (File.Exists(dst)) File.Delete(dst);
+                                }
+                            }
+                            foreach (var kv in forwardGuardHashes)
+                            {
+                                string guardCopy = Path.Combine(guardDir, kv.Key.Replace('/', '\\'));
+                                string dst = Path.Combine(basaltRoot, kv.Key.Replace('/', '\\'));
+                                if (File.Exists(guardCopy))
+                                    VerifiedAtomicCopy(basaltRoot, guardCopy, dst, kv.Value);
+                            }
+                            ClearPycacheSafe(basaltRoot);
+                            if (File.Exists(Path.Combine(basaltRoot, "uv.lock")))
+                                env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "恢复原版本 uv sync");
+                            if (forwardRestoreRestart != null) forwardRestoreRestart();
+                        }
+                        catch (Exception recEx)
+                        {
+                            recoverNote = "恢复原版本遇到异常（" + recEx.Message + "）";
+                        }
+                    }
+                    throw new InvalidOperationException("回滚失败：" + failure.Message + "；" + recoverNote, failure);
+                }
+
+                var restoredTracked = new Dictionary<string, string>(currentTracked, StringComparer.OrdinalIgnoreCase);
+                foreach (string rel in backup.Added) restoredTracked.Remove(rel);
+                foreach (var kv in backup.OldHashes) restoredTracked[kv.Key] = kv.Value;
+                try { SaveManagedFiles(storeDir, backup.FromVersion, restoredTracked); }
+                catch (Exception) { }
+                try
+                {
+                    RejectReparsePointsInSubtree(basaltRoot, backup.BackupDir);
+                    Directory.Delete(backup.BackupDir, true);
+                }
+                catch (Exception) { }
+            }
+            finally
+            {
+                try { if (Directory.Exists(guardDir)) Directory.Delete(guardDir, true); }
+                catch (IOException) { }
+            }
         }
     }
 
@@ -1032,6 +1496,11 @@ namespace BasaltTray
         private long generation;
         private UpdateStatus status = new UpdateStatus();
         private Dictionary<string, string> stagedHashes;
+        private string cachedRollbackForVer = "";
+        private long cachedBackupsWriteTicks = -1;
+        private int cachedBackupsDirCount = -1;
+        private string cachedRollbackVersion = "";
+        private string cachedRollbackDir;
         internal event Action Changed;
         internal event Action ReadyForApply;
 
@@ -1042,12 +1511,49 @@ namespace BasaltTray
             this.storeDir = storeDir;
         }
 
+        private void RefreshRollbackCandidateLocked()
+        {
+            string ver = status.InstalledVersion;
+            if (String.IsNullOrEmpty(ver))
+            {
+                status.RollbackVersion = "";
+                status.RollbackBackupDir = null;
+                return;
+            }
+            long ticks = 0;
+            int dirCount = 0;
+            try
+            {
+                string backupsRoot = Path.Combine(basaltRoot, "backups");
+                if (Directory.Exists(backupsRoot))
+                {
+                    ticks = Directory.GetLastWriteTimeUtc(backupsRoot).Ticks;
+                    dirCount = Directory.GetDirectories(backupsRoot).Length;
+                }
+            }
+            catch (Exception) { }
+
+            if (cachedRollbackForVer != ver || cachedBackupsWriteTicks != ticks || cachedBackupsDirCount != dirCount)
+            {
+                ManagedBackup candidate = ReleaseInstaller.FindRollbackCandidate(basaltRoot, ver);
+                cachedRollbackForVer = ver;
+                cachedBackupsWriteTicks = ticks;
+                cachedBackupsDirCount = dirCount;
+                cachedRollbackVersion = candidate != null ? candidate.FromVersion : "";
+                cachedRollbackDir = candidate != null ? candidate.BackupDir : null;
+            }
+            status.RollbackVersion = cachedRollbackVersion;
+            status.RollbackBackupDir = cachedRollbackDir;
+        }
+
         internal UpdateStatus Snapshot(string currentEngineVersion)
         {
             lock (sync)
             {
                 if (!String.IsNullOrEmpty(currentEngineVersion))
                     status.InstalledVersion = currentEngineVersion;
+                if (status.Phase != UpdatePhase.Applying && status.Phase != UpdatePhase.RollingBack)
+                    RefreshRollbackCandidateLocked();
                 return status.Clone();
             }
         }
@@ -1091,7 +1597,13 @@ namespace BasaltTray
                 generation++;
                 current = cts;
                 cts = null;
-                if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
+                if (status.Phase == UpdatePhase.ConfirmingRollback)
+                {
+                    status.Phase = UpdatePhase.Idle;
+                    status.Percent = 0;
+                    status.Message = "";
+                }
+                else if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
                     status.Phase == UpdatePhase.NeedTrustConfirm)
                 {
                     status.Phase = status.Candidate != null && status.Candidate.LocalZipPath == null
@@ -1106,6 +1618,36 @@ namespace BasaltTray
         }
 
         /// <summary>
+        /// 进入回滚上一受管备份的二次确认状态，不立即中断运行中的服务。
+        /// </summary>
+        internal void PromptRollback(string currentEngineVersion)
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
+                    status.Phase == UpdatePhase.Applying || status.Phase == UpdatePhase.RollingBack)
+                    return;
+                if (!String.IsNullOrEmpty(currentEngineVersion))
+                    status.InstalledVersion = currentEngineVersion;
+                RefreshRollbackCandidateLocked();
+                if (String.IsNullOrEmpty(status.RollbackVersion) || String.IsNullOrEmpty(status.RollbackBackupDir))
+                    return;
+                generation++;
+                status.Phase = UpdatePhase.ConfirmingRollback;
+                status.TargetVersion = status.RollbackVersion;
+                status.Percent = 0;
+                status.Message = "确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？";
+                changed = true;
+            }
+            if (changed)
+            {
+                var handler = Changed;
+                if (handler != null) handler();
+            }
+        }
+
+        /// <summary>
         /// 异步拉取上游签名发布清单并与本机当前引擎版本比较。
         /// </summary>
         internal void BeginCheck(string installedVersion)
@@ -1115,7 +1657,7 @@ namespace BasaltTray
             lock (sync)
             {
                 if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
-                    status.Phase == UpdatePhase.Applying)
+                    status.Phase == UpdatePhase.Applying || status.Phase == UpdatePhase.RollingBack)
                     return;
                 myGen = ++generation;
                 if (cts != null) cts.Dispose();
@@ -1188,7 +1730,7 @@ namespace BasaltTray
             lock (sync)
             {
                 if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
-                    status.Phase == UpdatePhase.Applying)
+                    status.Phase == UpdatePhase.Applying || status.Phase == UpdatePhase.RollingBack)
                     return;
                 myGen = ++generation;
                 if (cts != null) cts.Dispose();
@@ -1286,7 +1828,8 @@ namespace BasaltTray
             {
                 if (status.Candidate == null) return;
                 if (status.Phase == UpdatePhase.NeedTrustConfirm && !confirmUnsignedLocal) return;
-                if (status.Phase == UpdatePhase.Preparing || status.Phase == UpdatePhase.Applying) return;
+                if (status.Phase == UpdatePhase.Preparing || status.Phase == UpdatePhase.Applying ||
+                    status.Phase == UpdatePhase.RollingBack) return;
                 if (!String.IsNullOrEmpty(status.InstalledVersion) && status.Candidate.LocalZipPath == null &&
                     ReleaseInstaller.CompareVersions(status.Candidate.Version, status.InstalledVersion) <= 0)
                     return;
@@ -1424,11 +1967,51 @@ namespace BasaltTray
             {
                 generation++;
                 stagedHashes = null;
+                cachedBackupsWriteTicks = -1;
                 status.InstalledVersion = newVersion;
                 status.Phase = UpdatePhase.Succeeded;
                 status.StagedDir = null;
                 status.Candidate = null;
                 status.Message = "已成功升级至 Basalt v" + newVersion;
+                RefreshRollbackCandidateLocked();
+            }
+            var handler = Changed;
+            if (handler != null) handler();
+        }
+
+        internal void MarkRollingBack()
+        {
+            Publish(s => {
+                s.Phase = UpdatePhase.RollingBack;
+                s.Percent = 100;
+                s.Message = "正在停止服务并回退至备份版本 v" + s.RollbackVersion + "…";
+            });
+        }
+
+        internal void MarkRollbackDeferred(string reason)
+        {
+            Publish(s => {
+                if (s.Phase == UpdatePhase.RollingBack || s.Phase == UpdatePhase.ConfirmingRollback)
+                {
+                    s.Phase = UpdatePhase.ConfirmingRollback;
+                    s.Percent = 0;
+                    s.Message = "回滚至 v" + s.RollbackVersion + " 暂缓：" + reason;
+                }
+            });
+        }
+
+        internal void MarkRollbackSucceeded(string restoredVersion)
+        {
+            lock (sync)
+            {
+                generation++;
+                cachedBackupsWriteTicks = -1;
+                status.InstalledVersion = restoredVersion;
+                status.TargetVersion = restoredVersion;
+                status.Phase = UpdatePhase.Succeeded;
+                status.Percent = 0;
+                status.Message = "已回退至备份版本 Basalt v" + restoredVersion;
+                RefreshRollbackCandidateLocked();
             }
             var handler = Changed;
             if (handler != null) handler();
