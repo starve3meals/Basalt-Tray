@@ -12,8 +12,8 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Basalt 本地模型")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接、安全升级与版本回滚")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接、引擎与托盘安全热升级")]
 
 namespace BasaltTray
 {
@@ -31,7 +31,8 @@ namespace BasaltTray
         SettingsReadFault,
         BrowserOpenFault,
         UpdateApplyFault,
-        RollbackApplyFault
+        RollbackApplyFault,
+        TraySelfUpdateFault
     }
 
     /// <summary>
@@ -143,17 +144,18 @@ namespace BasaltTray
 
     internal sealed class App : Application
     {
-        private const string Single = @"Local\BasaltTray_17891_Instance";
-        private const string Signal = @"Local\BasaltTray_17891_Show";
+        private static string SingleName { get { return @"Local\BasaltTray_" + Paths.Port + "_Instance"; } }
+        private static string SignalName { get { return @"Local\BasaltTray_" + Paths.Port + "_Show"; } }
         private readonly LocalStore store = new LocalStore(Paths.Home);
         private readonly Basalt service = new Basalt();
         private readonly IUpdateEnv updateEnv = new SystemUpdateEnv();
         private readonly UpdateCoordinator updater;
+        private readonly TraySelfUpdater trayUpdater;
         private readonly Controller control;
         private readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background);
         private readonly EventWaitHandle signal;
         private RegisteredWaitHandle signalRegistration;
-        private readonly bool login, show;
+        private readonly bool login, show, relaunched;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly NoticeBannerState banner = new NoticeBannerState();
         private View current = new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…");
@@ -173,22 +175,36 @@ namespace BasaltTray
             try
             {
                 if (flag == "--install-links") { Shortcut.Install(); return 0; }
-                if (flag != "" && flag != "--login" && flag != "--show") return 2;
-                bool first;
-                using (var signal = new EventWaitHandle(false,EventResetMode.AutoReset,Signal))
-                using (var mutex = new Mutex(false,Single,out first))
+                if (flag != "" && flag != "--login" && flag != "--show" && flag != "--relaunch") return 2;
+                bool isRelaunch = flag == "--relaunch";
+                using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName))
+                using (var mutex = new Mutex(false, SingleName))
                 {
-                    if (!first)
+                    bool acquired = false;
+                    try
                     {
-                        if (flag != "--login") signal.Set();
-                        return 0;
+                        try { acquired = mutex.WaitOne(isRelaunch ? 8000 : 0); }
+                        catch (AbandonedMutexException) { acquired = true; }
+
+                        if (!acquired)
+                        {
+                            if (flag != "--login") signal.Set();
+                            return isRelaunch ? 1 : 0;
+                        }
+                        TraySelfUpdater.CleanupOldBinaries(Assembly.GetExecutingAssembly().Location);
+                        // 小型菜单无需保持额外的显卡渲染上下文。
+                        System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+                        var app = new App(signal, flag);
+                        return app.Run();
                     }
-                    // 小型菜单无需保持额外的显卡渲染上下文。
-                    System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-                    var app = new App(signal,flag);
-                    int result = app.Run();
-                    GC.KeepAlive(mutex);
-                    return result;
+                    finally
+                    {
+                        if (acquired)
+                        {
+                            try { mutex.ReleaseMutex(); }
+                            catch (ApplicationException) { }
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -201,17 +217,26 @@ namespace BasaltTray
         private App(EventWaitHandle signal, string flag)
         {
             this.signal = signal;
-            login = flag == "--login"; show = flag == "--show";
+            login = flag == "--login";
+            relaunched = flag == "--relaunch";
+            show = flag == "--show" || relaunched;
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             control = new Controller(service, new GpuGuard(), store, () => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             updater = new UpdateCoordinator(updateEnv, Paths.Root, Paths.Home);
             updater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshUpgradeUi));
             updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(() => RequestApplyUpdate(true)));
+            trayUpdater = new TraySelfUpdater(updateEnv, Paths.Home,
+                TraySelfUpdater.CurrentAssemblyDisplayVersion(), Assembly.GetExecutingAssembly().Location);
+            trayUpdater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshTraySelfUi));
+            trayUpdater.RelaunchReady += () => Dispatcher.BeginInvoke(new Action(CompleteSelfRelaunchExit));
         }
 
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (relaunched)
+                banner.RecordWarning("已更新并重启至 Basalt Tray v" + TraySelfUpdater.CurrentAssemblyDisplayVersion(),
+                    clock.ElapsedMilliseconds, 6500);
             tray = new TrayIcon(p => Dispatcher.BeginInvoke(new Action(() => {
                 if (clock.ElapsedMilliseconds - closedAt > 180) Open(p);
             })));
@@ -252,6 +277,30 @@ namespace BasaltTray
         {
             if (exiting || menu == null) return;
             menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
+        }
+
+        private void RefreshTraySelfUi()
+        {
+            if (exiting || menu == null) return;
+            menu.UpdateTraySelf(trayUpdater.Snapshot());
+        }
+
+        private void CompleteSelfRelaunchExit()
+        {
+            if (exiting) return;
+            exiting = true;
+            timer.Stop();
+            if (menu != null)
+            {
+                menu.AllowClose = true;
+                menu.Window.Hide();
+            }
+            if (tray != null)
+            {
+                tray.Dispose();
+                tray = null;
+            }
+            Shutdown(0);
         }
 
         private void RequestApplyUpdate(bool autoTriggered)
@@ -360,6 +409,9 @@ namespace BasaltTray
                 menu.RequestRollbackPrompt += () => updater.PromptRollback(current.Data.EngineVersion);
                 menu.ConfirmRollback += () => RequestRollback();
                 menu.SelectLocalUpdate += path => updater.SelectLocalArchive(path, current.Data.EngineVersion);
+                menu.CheckTrayUpdate += () => trayUpdater.BeginCheck();
+                menu.ApplyTrayUpdate += () => trayUpdater.BeginDownloadAndApply();
+                menu.DismissTrayUpdate += () => trayUpdater.Dismiss();
                 menu.Panel += delegate {
                     if (acting != ActionKind.None) return;
                     panelQueued = true;
@@ -384,6 +436,7 @@ namespace BasaltTray
         private void Paint()
         {
             menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
+            menu.UpdateTraySelf(trayUpdater.Snapshot());
             menu.Display(current,acting,selection);
             banner.ExpireIfNeeded(clock.ElapsedMilliseconds);
             if (banner.FailedSelection != null) menu.ShowSelectionFailure(banner.FailedSelection);
@@ -560,6 +613,7 @@ namespace BasaltTray
                 signalRegistration = null;
             }
             updater.Dispose();
+            trayUpdater.Dispose();
             if (menu != null) menu.AllowClose = true;
             if (tray != null) tray.Dispose();
             base.OnExit(e);

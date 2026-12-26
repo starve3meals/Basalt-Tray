@@ -25,15 +25,17 @@ namespace BasaltTray
         private readonly Button primary, open, interval, startup, quit, modelMenu;
         private readonly Button serviceMenu, restartService, stopService;
         private readonly Button updateMenu, updatePrimary, updateSecondary, updateRollback;
+        private readonly Button trayUpdateBtn, trayUpdateAction, trayUpdateDismiss;
         private readonly StackPanel choices;
         private readonly Grid modelOptions;
         private readonly Button cancel, confirm;
-        private readonly Border options, serviceBox, updateBox, notice;
+        private readonly Border options, serviceBox, updateBox, trayUpdateBar, notice;
         private readonly UniformGrid times;
         private View shown;
         private ActionKind shownAction;
         private string shownTarget;
         private UpdateStatus upgrade = new UpdateStatus();
+        private TrayUpdateStatus trayUpgrade = new TrayUpdateStatus();
         private UpdatePhase lastPromptedPhase = UpdatePhase.Idle;
         private string lastPromptedMessage = "";
         private bool asking, modalOpen;
@@ -48,6 +50,7 @@ namespace BasaltTray
         internal event Action Panel, Exit, ToggleLogin;
         internal event Action CheckUpdate, StartUpdate, ConfirmUnsignedUpdate, ApplyReadyUpdate, CancelUpdate;
         internal event Action RequestRollbackPrompt, ConfirmRollback;
+        internal event Action CheckTrayUpdate, ApplyTrayUpdate, DismissTrayUpdate;
         internal event Action<string> SelectLocalUpdate;
         internal event Action<int> SetTimer;
         internal event Action Closed;
@@ -67,9 +70,13 @@ namespace BasaltTray
             updatePrimary = Part<Button>("UpdatePrimary");
             updateSecondary = Part<Button>("UpdateSecondary");
             updateRollback = Part<Button>("UpdateRollback");
+            trayUpdateBtn = Part<Button>("TrayUpdateBtn");
+            trayUpdateAction = Part<Button>("TrayUpdateAction");
+            trayUpdateDismiss = Part<Button>("TrayUpdateDismiss");
             options = Part<Border>("Options");
             serviceBox = Part<Border>("ServiceBox");
             updateBox = Part<Border>("UpdateBox");
+            trayUpdateBar = Part<Border>("TrayUpdateBar");
             notice = Part<Border>("NoticeBox");
             times = Part<UniformGrid>("Times");
             modelMenu = Part<Button>("ModelMenu");
@@ -133,6 +140,31 @@ namespace BasaltTray
             updateRollback.Click += delegate {
                 if (!updateRollback.IsEnabled) return;
                 if (RequestRollbackPrompt != null) RequestRollbackPrompt();
+            };
+            trayUpdateBtn.Click += delegate {
+                if (!trayUpdateBtn.IsEnabled) return;
+                if (trayUpgrade.Phase == TrayUpdatePhase.Available)
+                {
+                    if (trayUpdateBar.Visibility != Visibility.Visible) RenderTrayUpdate();
+                    else if (ApplyTrayUpdate != null) ApplyTrayUpdate();
+                    return;
+                }
+                if (CheckTrayUpdate != null) CheckTrayUpdate();
+            };
+            trayUpdateAction.Click += delegate {
+                if (!trayUpdateAction.IsEnabled) return;
+                if (trayUpgrade.Phase == TrayUpdatePhase.Available)
+                {
+                    if (ApplyTrayUpdate != null) ApplyTrayUpdate();
+                }
+                else if (trayUpgrade.Phase == TrayUpdatePhase.Failed)
+                {
+                    if (CheckTrayUpdate != null) CheckTrayUpdate();
+                }
+            };
+            trayUpdateDismiss.Click += delegate {
+                if (!trayUpdateDismiss.IsEnabled) return;
+                if (DismissTrayUpdate != null) DismissTrayUpdate();
             };
             startup.Click += delegate { ToggleLogin(); };
             Window.PreviewKeyDown += KeyDown;
@@ -243,6 +275,14 @@ namespace BasaltTray
                     if (prev == Drawer.Idle) interval.Focus();
                     else if (prev == Drawer.Service) serviceMenu.Focus();
                     else if (prev == Drawer.Update) updateMenu.Focus();
+                }
+                else if (trayUpdateBar.Visibility == Visibility.Visible && trayUpgrade.Phase != TrayUpdatePhase.Applying)
+                {
+                    trayUpgrade.Phase = TrayUpdatePhase.Idle;
+                    trayUpgrade.Message = "";
+                    RenderTrayUpdate();
+                    if (DismissTrayUpdate != null) DismissTrayUpdate();
+                    if (trayUpdateBtn.IsEnabled) trayUpdateBtn.Focus();
                 }
                 else Hide();
                 args.Handled = true;
@@ -376,7 +416,98 @@ namespace BasaltTray
             }
         }
 
-        /// <summary>刷新升级手风琴面板与版本状态标签；仅在进入需要提示的新状态时自动展开一次，不重弹已被用户收起的面板。</summary>
+        /// <summary>刷新页脚微胶囊版本号标签及原位紧凑托盘自更新条。</summary>
+        internal void UpdateTraySelf(TrayUpdateStatus state)
+        {
+            trayUpgrade = state != null ? state.Clone() : new TrayUpdateStatus();
+            RenderTrayUpdate();
+        }
+
+        private void RenderTrayUpdate()
+        {
+            string curVer = !String.IsNullOrEmpty(trayUpgrade.CurrentVersion)
+                ? trayUpgrade.CurrentVersion : TraySelfUpdater.CurrentAssemblyDisplayVersion();
+            Part<TextBlock>("FooterVersion").Text = "Basalt Tray · v" + curVer;
+
+            var badge = Part<TextBlock>("TrayUpdateBadge");
+            string badgeText = "";
+            string badgeColor = "Link";
+            bool showBar = false;
+            bool actionVisible = false;
+            string actionLabel = "立即更新";
+            bool dismissEnabled = true;
+            string dismissLabel = "收起";
+
+            switch (trayUpgrade.Phase)
+            {
+                case TrayUpdatePhase.Checking:
+                    badgeText = "· 检查中…";
+                    badgeColor = "Muted";
+                    break;
+                case TrayUpdatePhase.UpToDate:
+                    badgeText = "· 已是最新";
+                    badgeColor = "Link";
+                    break;
+                case TrayUpdatePhase.Available:
+                    badgeText = "· 可升 v" + trayUpgrade.TargetVersion;
+                    badgeColor = "Link";
+                    showBar = true;
+                    actionVisible = true;
+                    actionLabel = "立即更新";
+                    dismissLabel = "稍后";
+                    break;
+                case TrayUpdatePhase.Downloading:
+                    badgeText = "· 下载 " + trayUpgrade.Percent + "%";
+                    badgeColor = "Blue";
+                    showBar = true;
+                    actionVisible = false;
+                    dismissLabel = "取消";
+                    break;
+                case TrayUpdatePhase.Applying:
+                    badgeText = "· 重启中…";
+                    badgeColor = "Blue";
+                    showBar = true;
+                    actionVisible = false;
+                    dismissEnabled = false;
+                    dismissLabel = "请稍候";
+                    break;
+                case TrayUpdatePhase.Failed:
+                    badgeText = "· 检查未完成";
+                    badgeColor = "Caution";
+                    showBar = !String.IsNullOrEmpty(trayUpgrade.Message);
+                    actionVisible = true;
+                    actionLabel = "重试";
+                    dismissLabel = "收起";
+                    break;
+            }
+
+            badge.Text = badgeText;
+            badge.Visibility = badgeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            badge.SetResourceReference(TextBlock.ForegroundProperty, badgeColor);
+
+            bool engineTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+                shownAction == ActionKind.ApplyUpdate || shownAction == ActionKind.RollbackUpdate;
+            trayUpdateBtn.IsEnabled = !engineTransition && trayUpgrade.Phase != TrayUpdatePhase.Checking &&
+                trayUpgrade.Phase != TrayUpdatePhase.Downloading && trayUpgrade.Phase != TrayUpdatePhase.Applying;
+            string btnA11y = "Basalt Tray v" + curVer + (badgeText.Length > 0 ? " " + badgeText : "，点击检查托盘更新");
+            AutomationProperties.SetName(trayUpdateBtn, btnA11y);
+
+            trayUpdateBar.Visibility = showBar ? Visibility.Visible : Visibility.Collapsed;
+            if (showBar)
+            {
+                var msgBlock = Part<TextBlock>("TrayUpdateText");
+                msgBlock.Text = trayUpgrade.Message ?? "";
+                msgBlock.SetResourceReference(TextBlock.ForegroundProperty,
+                    trayUpgrade.Phase == TrayUpdatePhase.Failed ? "Caution" : "Muted");
+                trayUpdateAction.Content = actionLabel;
+                trayUpdateAction.Visibility = actionVisible ? Visibility.Visible : Visibility.Collapsed;
+                trayUpdateAction.IsEnabled = actionVisible && !engineTransition;
+                AutomationProperties.SetName(trayUpdateAction, actionLabel + "托盘");
+                trayUpdateDismiss.Content = dismissLabel;
+                trayUpdateDismiss.IsEnabled = dismissEnabled;
+                AutomationProperties.SetName(trayUpdateDismiss, dismissLabel + "托盘更新提示");
+            }
+        }
         internal void UpdateUpgrade(UpdateStatus state)
         {
             upgrade = state != null ? state.Clone() : new UpdateStatus();
@@ -1039,10 +1170,12 @@ namespace BasaltTray
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
             Note("");
-            bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack;
+            bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
+                trayUpgrade.Phase == TrayUpdatePhase.Applying;
             open.IsEnabled = !work && !busyApplying && d.Online;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
             quit.IsEnabled = !work && !busyApplying && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
+            RenderTrayUpdate();
         }
 
         internal void Note(string text)

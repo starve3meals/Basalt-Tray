@@ -280,8 +280,9 @@ namespace BasaltTray
             return pid > 0 ? FindSiblingLoopbackListenerPort(pid, Paths.Port, configuredWebPort) : Paths.Port;
         }
 
-        internal string Verify(TcpClient client, int serverPort = Paths.Port, string requiredStamp = null)
+        internal string Verify(TcpClient client, int serverPort = 0, string requiredStamp = null)
         {
+            if (serverPort <= 0) serverPort = Paths.Port;
             int port = ((IPEndPoint)client.Client.LocalEndPoint).Port;
             using (var p = Process.GetProcessById(Owner(port, serverPort)))
             {
@@ -470,8 +471,9 @@ namespace BasaltTray
             return webPort;
         }
 
-        internal static int TryReadConfiguredWebPort(string configPath = Paths.Config)
+        internal static int TryReadConfiguredWebPort(string configPath = null)
         {
+            if (configPath == null) configPath = Paths.Config;
             try
             {
                 if (!File.Exists(configPath)) return Paths.Port;
@@ -486,8 +488,9 @@ namespace BasaltTray
         /// <summary>
         /// 解析本机 Basalt Web 管理控制台 URL；当配置了合法的回环 `web-port` 时自动返回该端口地址。
         /// </summary>
-        internal static string ResolvePanelUrl(string configPath = Paths.Config)
+        internal static string ResolvePanelUrl(string configPath = null)
         {
+            if (configPath == null) configPath = Paths.Config;
             int webPort = TryReadConfiguredWebPort(configPath);
             return "http://127.0.0.1:" + webPort.ToString(Inv) + "/";
         }

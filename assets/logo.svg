@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -1 58 56" width="128" height="128" role="img" aria-label="Basalt Tray Logo">
+  <defs>
+    <linearGradient id="coreGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF9248"/>
+      <stop offset="100%" stop-color="#F2671F"/>
+    </linearGradient>
+  </defs>
+  <polygon points="17.60,0.65 26.56,5.82 26.56,16.17 17.60,21.35 8.64,16.18 8.64,5.82" fill="#909CA7"/>
+  <polygon points="36.40,0.65 45.36,5.82 45.36,16.17 36.40,21.35 27.44,16.18 27.44,5.82" fill="#74818D"/>
+  <polygon points="8.40,16.65 17.36,21.82 17.36,32.17 8.40,37.35 -0.56,32.18 -0.56,21.82" fill="#687785"/>
+  <polygon points="45.60,16.65 54.56,21.82 54.56,32.17 45.60,37.35 36.64,32.18 36.64,21.82" fill="#7C8B96"/>
+  <polygon points="17.60,32.65 26.56,37.83 26.56,48.17 17.60,53.35 8.64,48.18 8.64,37.83" fill="#7D8A96"/>
+  <polygon points="36.40,32.65 45.36,37.83 45.36,48.17 36.40,53.35 27.44,48.18 27.44,37.83" fill="#5E6C77"/>
+  <polygon points="27.00,16.65 35.96,21.82 35.96,32.17 27.00,37.35 18.04,32.18 18.04,21.82" fill="url(#coreGlow)"/>
+</svg>

@@ -7,19 +7,159 @@ using System.Web.Script.Serialization;
 
 namespace BasaltTray
 {
+    /// <summary>
+    /// 封装经安全校验后的本地运行路径与端口配置，支持预编译发布包在自定义安装目录开箱运行。
+    /// </summary>
+    internal sealed class PathSettings
+    {
+        internal string Root = Paths.DefaultRoot;
+        internal int Port = Paths.DefaultPort;
+        internal string Handoff = Paths.DefaultHandoff;
+        internal string GpuLock = Paths.DefaultGpuLock;
+    }
+
     // 基线与运行实例分离，私有配置、会话和提示词均不进入托盘。
     internal static class Paths
     {
-        internal const string Root = @"D:\Basalt";
-        internal const string Engine = Root + @"\bin\basalt.exe";
-        internal const string VisionEngine = Root + @"\bin\basalt-vision.exe";
-        internal const string Config = Root + @"\basalt_config.json";
-        internal const string BaseUrl = "http://127.0.0.1:17891/";
-        internal const int Port = 17891;
-        internal const string Handoff = @"D:\ComfyUI-MCP\state\gpu-reservation.json";
-        internal const string GpuLock = @"Local\ComfyUI_MCP_31bb_gpu";
+        internal const string DefaultRoot = @"D:\Basalt";
+        internal const int DefaultPort = 17891;
+        internal const string DefaultHandoff = @"D:\ComfyUI-MCP\state\gpu-reservation.json";
+        internal const string DefaultGpuLock = @"Local\ComfyUI_MCP_31bb_gpu";
+
         internal static readonly string Home = Path.Combine(Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData), "BasaltTray");
+        internal static readonly string Root;
+        internal static readonly string Engine;
+        internal static readonly string VisionEngine;
+        internal static readonly string Config;
+        internal static readonly int Port;
+        internal static readonly string BaseUrl;
+        internal static readonly string Handoff;
+        internal static readonly string GpuLock;
+
+        static Paths()
+        {
+            string jsonText = null;
+            try
+            {
+                string cfgFile = Path.Combine(Home, "paths.json");
+                if (File.Exists(cfgFile))
+                {
+                    var fi = new FileInfo(cfgFile);
+                    if (fi.Length > 0 && fi.Length <= 65536 && (fi.Attributes & FileAttributes.ReparsePoint) == 0)
+                        jsonText = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+                }
+            }
+            catch (Exception) { }
+
+            PathSettings resolved = ParsePathSettings(jsonText, name => Environment.GetEnvironmentVariable(name));
+            Root = resolved.Root;
+            Engine = Path.Combine(Root, @"bin\basalt.exe");
+            VisionEngine = Path.Combine(Root, @"bin\basalt-vision.exe");
+            Config = Path.Combine(Root, "basalt_config.json");
+            Port = resolved.Port;
+            BaseUrl = "http://127.0.0.1:" + Port.ToString(CultureInfo.InvariantCulture) + "/";
+            Handoff = resolved.Handoff;
+            GpuLock = resolved.GpuLock;
+        }
+
+        /// <summary>
+        /// 校验候选路径是否为合法的本机盘符绝对路径（拒绝 UNC 网络路径、相对路径、控制字符与已存在的重解析点）。
+        /// </summary>
+        internal static bool TryNormalizeLocalPath(string raw, out string normalized)
+        {
+            normalized = null;
+            if (String.IsNullOrWhiteSpace(raw)) return false;
+            string trimmed = raw.Trim();
+            if (trimmed.Length < 3 || trimmed.Length > 248) return false;
+            for (int i = 0; i < trimmed.Length; i++)
+                if (Char.IsControl(trimmed[i])) return false;
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal))
+                return false;
+            char drive = trimmed[0];
+            bool isDrive = ((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) &&
+                trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/');
+            if (!isDrive) return false;
+            try
+            {
+                string full = Path.GetFullPath(trimmed);
+                if (full.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                if (full.Length > 3) full = full.TrimEnd('\\', '/');
+                if (Directory.Exists(full) || File.Exists(full))
+                {
+                    if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                }
+                normalized = full;
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static bool IsValidLocalMutexName(string raw)
+        {
+            if (String.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim();
+            if (!s.StartsWith(@"Local\", StringComparison.Ordinal) || s.Length <= 6 || s.Length > 128)
+                return false;
+            for (int i = 6; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (Char.IsControl(c) || c == '\\' || c == '/') return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// 按 `paths.json` ＞ 环境变量 ＞ 默认值优先级解析运行路径配置；非法字段自动安全回退默认值。
+        /// </summary>
+        internal static PathSettings ParsePathSettings(string jsonText, Func<string, string> envGetter)
+        {
+            var settings = new PathSettings();
+            string envRoot = envGetter != null ? envGetter("BASALT_ROOT") : null;
+            string envPort = envGetter != null ? envGetter("BASALT_PORT") : null;
+            string envHandoff = envGetter != null ? envGetter("COMFYUI_MCP_HANDOFF") : null;
+            string envLock = envGetter != null ? envGetter("COMFYUI_MCP_LOCK") : null;
+
+            string norm;
+            if (TryNormalizeLocalPath(envRoot, out norm)) settings.Root = norm;
+            int parsedPort;
+            if (!String.IsNullOrWhiteSpace(envPort) &&
+                Int32.TryParse(envPort.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out parsedPort) &&
+                parsedPort > 0 && parsedPort <= 65535)
+                settings.Port = parsedPort;
+            if (TryNormalizeLocalPath(envHandoff, out norm)) settings.Handoff = norm;
+            if (IsValidLocalMutexName(envLock)) settings.GpuLock = envLock.Trim();
+
+            if (!String.IsNullOrWhiteSpace(jsonText))
+            {
+                try
+                {
+                    var doc = Basalt.ParseConfigText(jsonText);
+                    object rootVal;
+                    if (doc.TryGetValue("basaltRoot", out rootVal) && TryNormalizeLocalPath(rootVal as string, out norm))
+                        settings.Root = norm;
+                    object portVal;
+                    if (doc.TryGetValue("port", out portVal) && !(portVal is bool) && portVal != null)
+                    {
+                        int p = Convert.ToInt32(portVal, CultureInfo.InvariantCulture);
+                        if (p > 0 && p <= 65535) settings.Port = p;
+                    }
+                    object handoffVal;
+                    if (doc.TryGetValue("handoffPath", out handoffVal) && TryNormalizeLocalPath(handoffVal as string, out norm))
+                        settings.Handoff = norm;
+                    object lockVal;
+                    if (doc.TryGetValue("gpuLockName", out lockVal) && IsValidLocalMutexName(lockVal as string))
+                        settings.GpuLock = (lockVal as string).Trim();
+                }
+                catch (Exception) { }
+            }
+            return settings;
+        }
     }
 
     internal enum Mode

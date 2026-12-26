@@ -340,6 +340,7 @@ namespace BasaltTray
                 ModelScenarios();
                 Links();
                 UpdaterScenarios();
+                TraySelfUpdateSuite();
                 Render();
                 Console.WriteLine("PASS {0} · {1}",count,Path.Combine(Dir,"previews"));
                 return 0;

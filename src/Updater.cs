@@ -109,7 +109,15 @@ namespace BasaltTray
     /// </summary>
     internal sealed class SystemUpdateEnv : IUpdateEnv
     {
-        private const string ManifestBase = "https://github.com/jesdga95/basalt/releases/";
+        private const string BasaltManifestBase = "https://github.com/jesdga95/basalt/releases/";
+        private const string TrayManifestBase = "https://github.com/starve3meals/Basalt-Tray/releases/";
+
+        internal static bool IsAllowedReleaseUrl(string url)
+        {
+            if (String.IsNullOrEmpty(url)) return false;
+            return url.StartsWith(BasaltManifestBase, StringComparison.Ordinal) ||
+                url.StartsWith(TrayManifestBase, StringComparison.Ordinal);
+        }
 
         [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2", ExactSpelling = true)]
         private static extern int NvmlInit();
@@ -139,7 +147,7 @@ namespace BasaltTray
             if (!IsTrustedHost(uri)) throw new InvalidDataException("拒绝访问非官方发布地址");
             var req = (HttpWebRequest)WebRequest.Create(uri);
             req.Method = "GET";
-            req.UserAgent = "BasaltTray/1.3";
+            req.UserAgent = "BasaltTray/1.4";
             req.AllowAutoRedirect = false;
             req.Timeout = 15000;
             req.ReadWriteTimeout = 30000;
@@ -174,10 +182,10 @@ namespace BasaltTray
             throw new IOException("发布地址重定向次数过多");
         }
 
-        /// <summary>下载有界小型元数据文件（如 release.json 与 .minisig）。</summary>
+        /// <summary>下载有界小型元数据文件（如 release.json、tray-release.json 与 .minisig）。</summary>
         public byte[] FetchSmall(string url, int maxBytes, CancellationToken cancel)
         {
-            if (!url.StartsWith(ManifestBase, StringComparison.Ordinal))
+            if (!IsAllowedReleaseUrl(url))
                 throw new InvalidDataException("非预期的发布清单地址");
             using (var resp = OpenFollowingTrustedRedirects(url))
             using (var stream = resp.GetResponseStream())
@@ -201,7 +209,7 @@ namespace BasaltTray
         /// <summary>流式下载指定字节长度的发布归档并实时上报进度百分比。</summary>
         public void DownloadFile(string url, string destination, long expectedBytes, Action<int> onProgress, CancellationToken cancel)
         {
-            if (!url.StartsWith(ManifestBase, StringComparison.Ordinal))
+            if (!IsAllowedReleaseUrl(url))
                 throw new InvalidDataException("非预期的归档下载地址");
             if (expectedBytes <= 0 || expectedBytes > (1024L << 20))
                 throw new InvalidDataException("归档声明大小超出允许范围");

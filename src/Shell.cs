@@ -14,7 +14,7 @@ namespace BasaltTray
     internal static class Brand
     {
         internal const string Title = "Basalt 本地模型";
-        private const string Logo = Paths.Root + @"\Basalt.ico";
+        private static string Logo { get { return Path.Combine(Paths.Root, "Basalt.ico"); } }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRect
