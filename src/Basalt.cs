@@ -63,7 +63,7 @@ namespace BasaltTray
             return (ushort)IPAddress.NetworkToHostOrder((short)port);
         }
 
-        private static int Owner(int clientPort)
+        private static int Owner(int clientPort, int serverPort)
         {
             int length = 0;
             for (int attempt = 0; attempt < 4; attempt++)
@@ -80,7 +80,7 @@ namespace BasaltTray
                         IntPtr row = IntPtr.Add(memory, 4 + 24 * i);
                         if (Marshal.ReadInt32(row) == 5 &&
                             Marshal.ReadInt32(row, 4) == 0x0100007f && Marshal.ReadInt32(row, 12) == 0x0100007f &&
-                            Port(Marshal.ReadInt32(row, 8)) == Paths.Port && Port(Marshal.ReadInt32(row, 16)) == clientPort)
+                            Port(Marshal.ReadInt32(row, 8)) == serverPort && Port(Marshal.ReadInt32(row, 16)) == clientPort)
                             return Marshal.ReadInt32(row, 20);
                     }
                     Thread.Sleep(15);
@@ -88,6 +88,46 @@ namespace BasaltTray
                 finally { if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory); }
             }
             throw new InvalidDataException("无法确认本机监听进程");
+        }
+
+        /// <summary>
+        /// 在内核 TCP 表中查找指定已核验服务进程在 `127.0.0.1` 上额外监听的管理端口（分离 `web-port` 模式）；单端口模式返回 `primaryPort`。
+        /// </summary>
+        internal static int FindSiblingLoopbackListenerPort(int owningPid, int primaryPort, int preferredPort = 0)
+        {
+            if (owningPid <= 0) return primaryPort;
+            int length = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                IntPtr memory = length == 0 ? IntPtr.Zero : Marshal.AllocHGlobal(length);
+                try
+                {
+                    uint error = GetExtendedTcpTable(memory, ref length, false, 2, 5, 0);
+                    if (error == 122) continue;
+                    if (error != 0 || memory == IntPtr.Zero) return primaryPort;
+                    int count = Marshal.ReadInt32(memory);
+                    var candidates = new List<int>(2);
+                    for (int i = 0; i < count; i++)
+                    {
+                        IntPtr row = IntPtr.Add(memory, 4 + 24 * i);
+                        // MIB_TCP_STATE_LISTEN == 2，仅信任绑定在 127.0.0.1 回环上的同 PID 监听端口
+                        if (Marshal.ReadInt32(row) == 2 &&
+                            Marshal.ReadInt32(row, 4) == 0x0100007f &&
+                            Marshal.ReadInt32(row, 20) == owningPid)
+                        {
+                            int p = Port(Marshal.ReadInt32(row, 8));
+                            if (p > 0 && p != primaryPort && !candidates.Contains(p))
+                                candidates.Add(p);
+                        }
+                    }
+                    if (candidates.Count == 0) return primaryPort;
+                    if (preferredPort > 0 && preferredPort != primaryPort && candidates.Contains(preferredPort))
+                        return preferredPort;
+                    return candidates.Count == 1 ? candidates[0] : primaryPort;
+                }
+                finally { if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory); }
+            }
+            return primaryPort;
         }
 
         [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
@@ -211,12 +251,43 @@ namespace BasaltTray
 
         private static readonly int EnvironmentSession = Process.GetCurrentProcess().SessionId;
 
-        internal string Verify(TcpClient client)
+        internal string CachedStamp { get { return cached; } }
+
+        internal static int ParsePidFromStamp(string stampOrInstance)
+        {
+            if (String.IsNullOrEmpty(stampOrInstance)) return 0;
+            int dash = stampOrInstance.IndexOf('-');
+            if (dash <= 0) return 0;
+            int pid;
+            return Int32.TryParse(stampOrInstance.Substring(0, dash), NumberStyles.None, CultureInfo.InvariantCulture, out pid) && pid > 0
+                ? pid : 0;
+        }
+
+        internal static string ExtractProcessStamp(string stampOrInstance)
+        {
+            if (String.IsNullOrEmpty(stampOrInstance)) return "";
+            int first = stampOrInstance.IndexOf('-');
+            if (first <= 0) return "";
+            int second = stampOrInstance.IndexOf('-', first + 1);
+            return second < 0 ? stampOrInstance : stampOrInstance.Substring(0, second);
+        }
+
+        internal int ResolveActiveWebPort(string stampOrInstance, int configuredWebPort)
+        {
+            string procStamp = ExtractProcessStamp(stampOrInstance);
+            if (String.IsNullOrEmpty(procStamp)) procStamp = cached;
+            int pid = ParsePidFromStamp(procStamp);
+            return pid > 0 ? FindSiblingLoopbackListenerPort(pid, Paths.Port, configuredWebPort) : Paths.Port;
+        }
+
+        internal string Verify(TcpClient client, int serverPort = Paths.Port, string requiredStamp = null)
         {
             int port = ((IPEndPoint)client.Client.LocalEndPoint).Port;
-            using (var p = Process.GetProcessById(Owner(port)))
+            using (var p = Process.GetProcessById(Owner(port, serverPort)))
             {
                 string stamp = p.Id + "-" + p.StartTime.ToUniversalTime().Ticks;
+                if (!String.IsNullOrEmpty(requiredStamp) && !String.Equals(stamp, requiredStamp, StringComparison.Ordinal))
+                    throw new InvalidOperationException("管理端口与主服务进程不一致");
                 if (cached != stamp)
                 {
                     if (!HasLauncher(p)) throw new InvalidDataException("端口被其他程序占用");
@@ -399,21 +470,46 @@ namespace BasaltTray
             return webPort;
         }
 
+        internal static int TryReadConfiguredWebPort(string configPath = Paths.Config)
+        {
+            try
+            {
+                if (!File.Exists(configPath)) return Paths.Port;
+                return ValidateServerConfig(ParseConfigFile(configPath));
+            }
+            catch (Exception)
+            {
+                return Paths.Port;
+            }
+        }
+
         /// <summary>
         /// 解析本机 Basalt Web 管理控制台 URL；当配置了合法的回环 `web-port` 时自动返回该端口地址。
         /// </summary>
         internal static string ResolvePanelUrl(string configPath = Paths.Config)
         {
-            try
-            {
-                if (!File.Exists(configPath)) return Paths.BaseUrl;
-                int webPort = ValidateServerConfig(ParseConfigFile(configPath));
-                return "http://127.0.0.1:" + webPort.ToString(Inv) + "/";
-            }
-            catch (Exception)
-            {
-                return Paths.BaseUrl;
-            }
+            int webPort = TryReadConfiguredWebPort(configPath);
+            return "http://127.0.0.1:" + webPort.ToString(Inv) + "/";
+        }
+
+        /// <summary>
+        /// 返回当前在线服务进程实际正在监听的本机管理页面地址（兼容配置已修改但尚未重启服务的过渡窗口）。
+        /// </summary>
+        internal string ActivePanelUrl()
+        {
+            int configured = TryReadConfiguredWebPort(Paths.Config);
+            int activePort = peer.ResolveActiveWebPort(peer.CachedStamp, configured);
+            return "http://127.0.0.1:" + activePort.ToString(Inv) + "/";
+        }
+
+        /// <summary>
+        /// 判定指定请求路径在 Basalt 分离 `web-port` 模式下是否归属于 `surface="web"` 管理监听器（对应 `handler.py` `WEB_PATHS`）。
+        /// </summary>
+        internal static bool IsWebSurfacePath(string path)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            return path == "/pause" || path == "/wake" || path == "/v1/load" ||
+                path == "/v1/unload" || path == "/api/salty/config";
         }
 
         internal static string NormalizeVersion(string raw)
@@ -574,7 +670,14 @@ namespace BasaltTray
             return result;
         }
 
-        private Dictionary<string,object> Call(string path, string body, string expected, out string stamp)
+        internal static Dictionary<string, object> SendVerifiedLoopbackRequest(
+            int targetPort,
+            string path,
+            string body,
+            string expectedInstance,
+            Func<TcpClient, int, string> verifyPeer,
+            Func<string> resolveApiKey,
+            out string stamp)
         {
             bool post = body != null;
             using (var client = new TcpClient(AddressFamily.InterNetwork))
@@ -583,18 +686,20 @@ namespace BasaltTray
                 client.ReceiveTimeout = post ? 180000 : 3200;
                 client.NoDelay = true;
                 // 未连接是唯一的离线信号。其他错误不能被误判为需要再启动引擎。
-                try { client.Connect(IPAddress.Loopback, Paths.Port); }
+                try { client.Connect(IPAddress.Loopback, targetPort); }
                 catch (SocketException ex)
                 {
-                    if (post || ex.SocketErrorCode != SocketError.ConnectionRefused) throw;
+                    if (post || targetPort != Paths.Port || ex.SocketErrorCode != SocketError.ConnectionRefused) throw;
                     stamp = ""; return null;
                 }
-                stamp = peer.Verify(client);
-                if (post && (String.IsNullOrEmpty(expected) || !expected.StartsWith(stamp + "-", StringComparison.Ordinal)))
+                stamp = verifyPeer(client, targetPort);
+                if (post && (String.IsNullOrEmpty(expectedInstance) ||
+                    !expectedInstance.StartsWith(stamp + "-", StringComparison.Ordinal)))
                     throw new InvalidOperationException("服务已更换");
-                string apiKey = peer.ResolveApiKey(Paths.Home);
+                string apiKey = resolveApiKey != null ? SanitizeHeaderToken(resolveApiKey()) : "";
                 string authHeader = String.IsNullOrEmpty(apiKey) ? "" : "Authorization: Bearer " + apiKey + "\r\n";
-                string request = (post ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: 127.0.0.1:17891\r\n" +
+                string request = (post ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: 127.0.0.1:" +
+                    targetPort.ToString(Inv) + "\r\n" +
                     "Connection: close\r\nAccept: application/json\r\n" + authHeader +
                     (post ? "Content-Type: application/json\r\nContent-Length: " + Utf8.GetByteCount(body) + "\r\n" : "") +
                     "\r\n" + body;
@@ -605,6 +710,39 @@ namespace BasaltTray
                     return Decode(stream);
                 }
             }
+        }
+
+        private string EnsurePrimaryStamp(string expected)
+        {
+            string fromExpected = Peer.ExtractProcessStamp(expected);
+            if (!String.IsNullOrEmpty(fromExpected)) return fromExpected;
+            if (!String.IsNullOrEmpty(peer.CachedStamp)) return peer.CachedStamp;
+            using (var probe = new TcpClient(AddressFamily.InterNetwork))
+            {
+                probe.SendTimeout = 2500;
+                probe.ReceiveTimeout = 2500;
+                probe.Connect(IPAddress.Loopback, Paths.Port);
+                return peer.Verify(probe, Paths.Port);
+            }
+        }
+
+        private Dictionary<string,object> Call(string path, string body, string expected, out string stamp)
+        {
+            int targetPort = Paths.Port;
+            string requiredStamp = null;
+            if (IsWebSurfacePath(path))
+            {
+                requiredStamp = EnsurePrimaryStamp(expected);
+                targetPort = peer.ResolveActiveWebPort(requiredStamp, TryReadConfiguredWebPort(Paths.Config));
+            }
+            return SendVerifiedLoopbackRequest(
+                targetPort,
+                path,
+                body,
+                expected,
+                (c, port) => peer.Verify(c, port, requiredStamp),
+                () => peer.ResolveApiKey(Paths.Home),
+                out stamp);
         }
 
         private static object Value(Dictionary<string,object> d, string key)

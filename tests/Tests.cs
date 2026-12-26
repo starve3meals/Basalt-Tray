@@ -1,7 +1,10 @@
 using System;
 using System.IO;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Windows.Interop;
 using System.Web.Script.Serialization;
 using System.Collections.Generic;
@@ -136,6 +139,139 @@ namespace BasaltTray
             Check(Peer.Matches(args + " --api-key-file=\"D:\\Basalt\\key.txt\"", false, out parsedKey, out parsedKeyFile) &&
                 parsedKey == "" && parsedKeyFile == "D:\\Basalt\\key.txt", "提取命令行 --api-key-file");
             Check(Basalt.SanitizeHeaderToken("bad\r\nInjected: 1") == "", "拦截含换行控制字符的非法密钥防头部注入");
+
+            // [H-1] 真实回环双监听器（API 端口 vs 分离 web-port 管理端口）路由、同 PID 内核监听表发现与 Host/Bearer 头回归验证
+            SplitWebPortLoopbackScenario();
+
+            // [H-2] 错误横幅 Warning 与选模失败 FailedSelection 状态机无污染回归验证
+            NoticeBannerScenario();
+        }
+
+        private static void SplitWebPortLoopbackScenario()
+        {
+            var apiListener = new TcpListener(IPAddress.Loopback, 0);
+            var webListener = new TcpListener(IPAddress.Loopback, 0);
+            apiListener.Start();
+            webListener.Start();
+            try
+            {
+                int apiPort = ((IPEndPoint)apiListener.LocalEndpoint).Port;
+                int webPort = ((IPEndPoint)webListener.LocalEndpoint).Port;
+                int myPid = Process.GetCurrentProcess().Id;
+                long myBorn = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
+                string myStamp = myPid + "-" + myBorn;
+
+                // 验证 GetExtendedTcpTable 能发现同一服务进程在 127.0.0.1 上的分离监听端口，并正确归类 WEB_PATHS
+                int discoveredWeb = Peer.FindSiblingLoopbackListenerPort(myPid, apiPort, webPort);
+                Check(discoveredWeb == webPort, "内核 TCP 监听表精准识别同进程分离回环 web-port");
+                Check(!Basalt.IsWebSurfacePath("/v1/status") &&
+                    Basalt.IsWebSurfacePath("/pause") &&
+                    Basalt.IsWebSurfacePath("/wake") &&
+                    Basalt.IsWebSurfacePath("/v1/load") &&
+                    Basalt.IsWebSurfacePath("/v1/unload") &&
+                    Basalt.IsWebSurfacePath("/api/salty/config"),
+                    "控制路由与配置查询路由全部归属 Web 管理监听器");
+
+                // 模拟 Basalt 分离模式：API 端口服务 /v1/status 并对 /pause 返回 404；Web 端口服务 /pause 且校验 Host 与 Bearer
+                string observedWebHost = "", observedWebAuth = "", observedWebPath = "";
+                var apiThread = new Thread(() => {
+                    using (var client = apiListener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    {
+                        var buf = new byte[1024];
+                        int n = stream.Read(buf, 0, buf.Length);
+                        string req = Encoding.ASCII.GetString(buf, 0, n);
+                        bool isStatus = req.StartsWith("GET /v1/status ", StringComparison.Ordinal);
+                        string body = isStatus ? "{\"service\":\"basalt\",\"started\":2000}" : "{\"error\":{\"message\":\"not found\"}}";
+                        string head = (isStatus ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.0 404 Not Found\r\n") +
+                            "Content-Type: application/json\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\n\r\n";
+                        byte[] payload = Encoding.UTF8.GetBytes(head + body);
+                        stream.Write(payload, 0, payload.Length);
+                    }
+                });
+                var webThread = new Thread(() => {
+                    using (var client = webListener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    {
+                        var buf = new byte[2048];
+                        int n = stream.Read(buf, 0, buf.Length);
+                        string req = Encoding.ASCII.GetString(buf, 0, n);
+                        string[] lines = req.Split(new[] { "\r\n" }, StringSplitOptions.None);
+                        observedWebPath = lines[0];
+                        foreach (string line in lines)
+                        {
+                            if (line.StartsWith("Host: ", StringComparison.OrdinalIgnoreCase))
+                                observedWebHost = line.Substring(6).Trim();
+                            if (line.StartsWith("Authorization: ", StringComparison.OrdinalIgnoreCase))
+                                observedWebAuth = line.Substring(15).Trim();
+                        }
+                        string body = "{\"status\":\"paused\",\"unload\":\"unloaded\"}";
+                        string head = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                            Encoding.UTF8.GetByteCount(body) + "\r\n\r\n";
+                        byte[] payload = Encoding.UTF8.GetBytes(head + body);
+                        stream.Write(payload, 0, payload.Length);
+                    }
+                });
+                apiThread.Start();
+                webThread.Start();
+
+                string outStamp1, outStamp2;
+                var statusDoc = Basalt.SendVerifiedLoopbackRequest(
+                    apiPort, "/v1/status", null, null,
+                    (c, p) => myStamp, () => "sk-split-test", out outStamp1);
+                int targetForPause = Basalt.IsWebSurfacePath("/pause") ? discoveredWeb : apiPort;
+                var pauseDoc = Basalt.SendVerifiedLoopbackRequest(
+                    targetForPause, "/pause", "{\"unload\":true}", myStamp + "-2000",
+                    (c, p) => myStamp, () => "sk-split-test", out outStamp2);
+
+                apiThread.Join(3000);
+                webThread.Join(3000);
+                Check((string)statusDoc["service"] == "basalt" &&
+                    (string)pauseDoc["status"] == "paused" &&
+                    observedWebPath.StartsWith("POST /pause ", StringComparison.Ordinal) &&
+                    observedWebHost == "127.0.0.1:" + webPort &&
+                    observedWebAuth == "Bearer sk-split-test",
+                    "分离 web-port 下控制请求精准发往同进程 Web 端口并携带匹配的 Host 与 Bearer 凭据");
+            }
+            finally
+            {
+                apiListener.Stop();
+                webListener.Stop();
+            }
+        }
+
+        private static void NoticeBannerScenario()
+        {
+            var banner = new NoticeBannerState();
+            var snap = new Snapshot { Instance = "srv-1", Model = "m1", Selected = "m1", Loaded = true };
+            var baseView = new View(Mode.Ready, ActionKind.Pause, snap, "就绪");
+            var selectFailClick = baseView.Choose("m2");
+
+            // 1. 选模未完成先记录 FailedSelection
+            banner.OnStepCompleted(selectFailClick, baseView, null, 1000);
+            Check(banner.FailedSelection == selectFailClick && banner.Warning == null && banner.UntilMs == 9500,
+                "选模被打断记录卡内选模失败状态");
+
+            // 2. 8.5s 内再次操作遭遇 HTTP 503 ActionNotice -> 必须立即清空 FailedSelection，防止新错误黄条被旧选模失败吞没
+            banner.OnStepCompleted(baseView, View.Error("服务暂未就绪"), "服务暂未就绪或资源不足：pagefile", 2000);
+            Check(banner.FailedSelection == null && banner.Warning != null && banner.Warning.Contains("pagefile"),
+                "新 API 错误横幅立即清理旧 FailedSelection，不被吞没");
+
+            // 3. 后台静默轮询（click == null）期间未到期保留该警告
+            banner.OnStepCompleted(null, baseView, null, 3000);
+            banner.ExpireIfNeeded(3000);
+            Check(banner.Warning != null, "后台静默轮询在有效期内保留错误提示");
+
+            // 4. 用户再次点击非选模动作（如暂停）并成功完成 -> 立即清除此前残留的错误黄条
+            banner.OnStepCompleted(baseView, new View(Mode.Paused, ActionKind.Resume, snap, "已暂停"), null, 4000);
+            Check(banner.Warning == null && banner.FailedSelection == null && banner.UntilMs == 0,
+                "后续非选模操作成功后立即清除旧错误横幅，绝不悬挂过期报错");
+
+            // 5. 超时自动双清
+            banner.RecordWarning("临时提示", 5000, 1000);
+            banner.ExpireIfNeeded(6000);
+            Check(banner.Warning == null && banner.FailedSelection == null && banner.UntilMs == 0,
+                "提示到期后同时清空 Warning 与 FailedSelection");
         }
 
         private static void Links()

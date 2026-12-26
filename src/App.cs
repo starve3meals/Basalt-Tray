@@ -84,11 +84,69 @@ namespace BasaltTray
         }
     }
 
+    /// <summary>
+    /// 协调托盘弹窗的瞬时警告黄条（`Warning`）与卡片内选模失败提示（`FailedSelection`），防止新旧状态互相吞没或残留。
+    /// </summary>
+    internal sealed class NoticeBannerState
+    {
+        internal View FailedSelection;
+        internal string Warning;
+        internal long UntilMs;
+
+        internal void Clear()
+        {
+            FailedSelection = null;
+            Warning = null;
+            UntilMs = 0;
+        }
+
+        internal void RecordWarning(string text, long nowMs, long ttlMs = 8500)
+        {
+            FailedSelection = null;
+            Warning = text;
+            UntilMs = String.IsNullOrEmpty(text) ? 0 : nowMs + ttlMs;
+        }
+
+        internal void ExpireIfNeeded(long nowMs)
+        {
+            if (nowMs >= UntilMs) Clear();
+        }
+
+        internal void OnActionDispatched()
+        {
+            Clear();
+        }
+
+        internal void OnStepCompleted(View click, View currentResult, string actionNotice, long nowMs, long ttlMs = 8500)
+        {
+            if (!String.IsNullOrEmpty(actionNotice))
+            {
+                RecordWarning(actionNotice, nowMs, ttlMs);
+                return;
+            }
+            if (click == null) return;
+            string selecting = click.Action == ActionKind.SelectModel ? click.Target : null;
+            if (selecting != null && (currentResult == null || currentResult.Mode == Mode.Fault ||
+                currentResult.Data.Selected != selecting || currentResult.Data.Model != selecting ||
+                !currentResult.Data.Loaded))
+            {
+                FailedSelection = click;
+                Warning = null;
+                UntilMs = nowMs + ttlMs;
+            }
+            else
+            {
+                Clear();
+            }
+        }
+    }
+
     internal sealed class App : Application
     {
         private const string Single = @"Local\BasaltTray_17891_Instance";
         private const string Signal = @"Local\BasaltTray_17891_Show";
         private readonly LocalStore store = new LocalStore(Paths.Home);
+        private readonly Basalt service = new Basalt();
         private readonly IUpdateEnv updateEnv = new SystemUpdateEnv();
         private readonly UpdateCoordinator updater;
         private readonly Controller control;
@@ -97,16 +155,15 @@ namespace BasaltTray
         private RegisteredWaitHandle signalRegistration;
         private readonly bool login, show;
         private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly NoticeBannerState banner = new NoticeBannerState();
         private View current = new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…");
         private View queued;
-        private View failedSelection;
         private Flyout menu;
         private TrayIcon tray;
         private bool working, exiting, applyQueued;
         private ActionKind acting;
         private string selection;
-        private long closedAt = -500, until;
-        private string warning;
+        private long closedAt = -500;
 
         [STAThread]
         private static int Main(string[] args)
@@ -146,7 +203,7 @@ namespace BasaltTray
             this.signal = signal;
             login = flag == "--login"; show = flag == "--show";
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            control = new Controller(new Basalt(), new GpuGuard(), store, () => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            control = new Controller(service, new GpuGuard(), store, () => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             updater = new UpdateCoordinator(updateEnv, Paths.Root, Paths.Home);
             updater.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshUpgradeUi));
             updater.ReadyForApply += () => Dispatcher.BeginInvoke(new Action(() => RequestApplyUpdate(true)));
@@ -219,6 +276,7 @@ namespace BasaltTray
                 return;
             }
             var applyIntent = current.WithAction(ActionKind.ApplyUpdate, snap.TargetVersion);
+            banner.OnActionDispatched();
             acting = ActionKind.ApplyUpdate;
             selection = snap.TargetVersion;
             updater.MarkApplying();
@@ -248,6 +306,7 @@ namespace BasaltTray
                 return;
             }
             var rbIntent = current.WithAction(ActionKind.RollbackUpdate, snap.RollbackVersion);
+            banner.OnActionDispatched();
             acting = ActionKind.RollbackUpdate;
             selection = snap.RollbackVersion;
             updater.MarkRollingBack();
@@ -265,6 +324,7 @@ namespace BasaltTray
                 menu = new Flyout();
                 menu.Execute += action => {
                     if (acting != ActionKind.None || action.Action == ActionKind.None) return;
+                    banner.OnActionDispatched();
                     acting = action.Action;
                     selection = action.Target;
                     if (acting == ActionKind.Stop)
@@ -275,7 +335,7 @@ namespace BasaltTray
                     if (working) queued = action; else Begin(action,false);
                 };
                 menu.SetTimer += minutes => {
-                    try { store.Minutes = minutes; until = 0; Settings(); ScheduleNextPoll(); }
+                    try { store.Minutes = minutes; banner.Clear(); Settings(); ScheduleNextPoll(); }
                     catch (Exception ex) { Warn("无法保存空闲时间，请检查本地目录权限。", ErrorCode.IdleTimerSaveFault, ex); }
                 };
                 menu.ToggleLogin += delegate {
@@ -287,7 +347,7 @@ namespace BasaltTray
                             return;
                         }
                         Shortcut.Login.Set(!Shortcut.Login.Exists);
-                        until = 0;
+                        banner.Clear();
                         Settings();
                     }
                     catch (Exception ex) { Warn("无法更改自启动，请检查启动目录中的同名快捷方式。", ErrorCode.AutorunToggleFault, ex); }
@@ -325,17 +385,15 @@ namespace BasaltTray
         {
             menu.UpdateUpgrade(updater.Snapshot(current.Data.EngineVersion));
             menu.Display(current,acting,selection);
-            if (clock.ElapsedMilliseconds >= until) failedSelection = null;
-            else if (failedSelection != null) menu.ShowSelectionFailure(failedSelection);
-            else menu.Note(warning);
+            banner.ExpireIfNeeded(clock.ElapsedMilliseconds);
+            if (banner.FailedSelection != null) menu.ShowSelectionFailure(banner.FailedSelection);
+            else menu.Note(banner.Warning);
         }
 
         private void Warn(string text, ErrorCode code, Exception ex)
         {
             if (ex != null) ErrorLog.Record(Paths.Home, "操作", code, ex);
-            failedSelection = null;
-            warning = text;
-            until = clock.ElapsedMilliseconds + 8500;
+            banner.RecordWarning(text, clock.ElapsedMilliseconds);
             menu.Note(text);
         }
 
@@ -345,7 +403,7 @@ namespace BasaltTray
             if (!current.Data.Online) return;
             try
             {
-                string panelUrl = Basalt.ResolvePanelUrl(Paths.Config);
+                string panelUrl = service.ActivePanelUrl();
                 using (Process.Start(new ProcessStartInfo(panelUrl) { UseShellExecute = true })) { }
                 menu.Hide();
             }
@@ -437,19 +495,20 @@ namespace BasaltTray
                 if (isUpgrade)
                 {
                     applyQueued = false;
+                    banner.Clear();
                     if (outcome.DeferredReason != null) updater.MarkDeferredBusy(outcome.DeferredReason);
                     else if (outcome.UpgradedTo != null) updater.MarkSucceeded(outcome.UpgradedTo);
                 }
                 else if (isRollback)
                 {
                     applyQueued = false;
+                    banner.Clear();
                     if (outcome.DeferredReason != null) updater.MarkRollbackDeferred(outcome.DeferredReason);
                     else if (outcome.RolledBackTo != null) updater.MarkRollbackSucceeded(outcome.RolledBackTo);
                 }
-                else if (!String.IsNullOrEmpty(outcome.ActionNotice))
+                else
                 {
-                    warning = outcome.ActionNotice;
-                    until = clock.ElapsedMilliseconds + 8500;
+                    banner.OnStepCompleted(click, current, outcome.ActionNotice, clock.ElapsedMilliseconds);
                 }
 
                 tray.Update(current);
@@ -463,15 +522,6 @@ namespace BasaltTray
                     }
                     Begin(next,false); return;
                 }
-                string selecting = click != null && click.Action == ActionKind.SelectModel ? click.Target : null;
-                if (selecting!=null && String.IsNullOrEmpty(outcome.ActionNotice) &&
-                    (current.Mode==Mode.Fault || current.Data.Selected!=selecting ||
-                    current.Data.Model!=selecting || !current.Data.Loaded))
-                {
-                    failedSelection=click;
-                    until=clock.ElapsedMilliseconds+8500;
-                }
-                else if (selecting!=null && String.IsNullOrEmpty(outcome.ActionNotice)) until=0;
                 acting = ActionKind.None;
                 selection = null;
                 bool visible = menu != null && menu.Window.IsVisible;
