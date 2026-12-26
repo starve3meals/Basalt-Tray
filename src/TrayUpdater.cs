@@ -93,6 +93,7 @@ namespace BasaltTray
         private CancellationTokenSource cts;
         private long generation;
         private TrayUpdateStatus status;
+        private string deferredGateReason;
         internal event Action Changed;
         internal event Action RelaunchReady;
 
@@ -582,6 +583,7 @@ namespace BasaltTray
                 generation++;
                 current = cts;
                 cts = null;
+                deferredGateReason = null;
                 status.Phase = TrayUpdatePhase.Idle;
                 status.Percent = 0;
                 status.Message = "";
@@ -598,11 +600,11 @@ namespace BasaltTray
                 ? (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB"
                 : Math.Max(1, (int)Math.Round(bytes / 1024.0)).ToString(CultureInfo.InvariantCulture) + " KB";
             return I18n.IsEnglish
-                ? "Tray v" + version + " ready · " + sizeText + "\nHot update keeps Basalt online"
+                ? "Tray v" + version + " ready · " + sizeText + "\nZero-downtime tray update"
                 : "发现托盘新版本 v" + version + " · " + sizeText + "\n热更新全程不中断模型服务";
         }
 
-        /// <summary>在用户即时切换界面语言后刷新当前自更新状态文案。</summary>
+        /// <summary>在用户即时切换界面语言后刷新当前自更新状态文案（涵盖失败提示与宿主忙碌暂缓原因）。</summary>
         internal void Relocalize()
         {
             bool changed = false;
@@ -620,7 +622,13 @@ namespace BasaltTray
                         changed = true;
                         break;
                     case TrayUpdatePhase.Available:
-                        if (!String.IsNullOrEmpty(status.TargetVersion) && status.TargetBytes > 0)
+                        if (!String.IsNullOrEmpty(deferredGateReason))
+                        {
+                            deferredGateReason = I18n.RelocalizeText(deferredGateReason);
+                            status.Message = deferredGateReason;
+                            changed = true;
+                        }
+                        else if (!String.IsNullOrEmpty(status.TargetVersion) && status.TargetBytes > 0)
                         {
                             status.Message = FormatAvailableMessage(status.TargetVersion, status.TargetBytes);
                             changed = true;
@@ -638,6 +646,13 @@ namespace BasaltTray
                         status.Message = I18n.T("正在热替换托盘并无缝重启至 v" + status.TargetVersion + "…",
                             "Applying hot update and restarting to v" + status.TargetVersion + "…");
                         changed = true;
+                        break;
+                    case TrayUpdatePhase.Failed:
+                        if (!String.IsNullOrEmpty(status.Message))
+                        {
+                            status.Message = I18n.RelocalizeText(status.Message);
+                            changed = true;
+                        }
                         break;
                 }
             }
@@ -674,6 +689,7 @@ namespace BasaltTray
                     status.Phase == TrayUpdatePhase.Applying)
                     return;
                 myGen = ++generation;
+                deferredGateReason = null;
                 if (cts != null) cts.Dispose();
                 cts = new CancellationTokenSource();
                 token = cts.Token;
@@ -738,6 +754,7 @@ namespace BasaltTray
                 if (ReleaseInstaller.CompareVersions(status.Candidate.Version, currentVersion) <= 0)
                     return;
                 myGen = ++generation;
+                deferredGateReason = null;
                 candidate = status.Candidate;
                 if (cts != null) cts.Dispose();
                 cts = new CancellationTokenSource();
@@ -792,6 +809,7 @@ namespace BasaltTray
                             try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); }
                             catch (IOException) { }
                             PublishIfCurrent(myGen, s => {
+                                deferredGateReason = busyReason;
                                 s.Phase = TrayUpdatePhase.Available;
                                 s.Percent = 0;
                                 s.Candidate = candidate;

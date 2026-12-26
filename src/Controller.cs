@@ -160,8 +160,8 @@ namespace BasaltTray
                         settings.GpuLock = (lockVal as string).Trim();
                     object langVal;
                     UiLanguage parsedLang;
-                    if (doc.TryGetValue("language", out langVal) && I18n.TryParseLanguage(langVal as string, out parsedLang))
-                        settings.Language = I18n.Code(parsedLang);
+                    if (doc.TryGetValue("language", out langVal) && LanguageTag.TryParse(langVal as string, out parsedLang))
+                        settings.Language = LanguageTag.Code(parsedLang);
                 }
                 catch (Exception) { }
             }
@@ -328,16 +328,16 @@ namespace BasaltTray
         {
             get
             {
-                string raw = I18n.TryReadLanguageFile(LanguagePath);
+                string raw = LanguageTag.TryReadFile(LanguagePath);
                 UiLanguage lang;
-                return I18n.TryParseLanguage(raw, out lang) ? (UiLanguage?)lang : null;
+                return LanguageTag.TryParse(raw, out lang) ? (UiLanguage?)lang : null;
             }
         }
 
         /// <summary>原子持久化用户选择的界面语言偏好。</summary>
         internal void SaveLanguage(UiLanguage language)
         {
-            Save(LanguagePath, I18n.Code(language));
+            Save(LanguagePath, LanguageTag.Code(language));
         }
 
         internal int Minutes
@@ -600,7 +600,7 @@ namespace BasaltTray
                 return new View(Mode.Starting, ActionKind.None, null,
                     I18n.T("正在核对服务状态…", "Checking service status…"));
             if (previous.Mode == Mode.Fault)
-                return previous;
+                return View.Error(I18n.RelocalizeText(previous.Detail));
             if (previous.Mode == Mode.Handoff)
                 return Shared(previous.Data);
             if (!previous.Data.Online && previous.Mode == Mode.Starting && String.IsNullOrEmpty(previous.Data.EngineVersion))

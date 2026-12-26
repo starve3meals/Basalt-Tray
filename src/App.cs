@@ -504,6 +504,36 @@ namespace BasaltTray
             if (!working) Begin(null, false);
         }
 
+        private void RefreshTrayForCurrentState()
+        {
+            if (tray == null) return;
+            if (acting == ActionKind.Stop)
+            {
+                tray.Update(new View(Mode.Draining, ActionKind.None, current.Data,
+                    I18n.T("正在停止本地服务…", "Stopping local service…")));
+                return;
+            }
+            if (acting == ActionKind.Restart)
+            {
+                tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                    I18n.T("正在重启本地服务…", "Restarting local service…")));
+                return;
+            }
+            if (acting == ActionKind.ApplyUpdate && !String.IsNullOrEmpty(selection))
+            {
+                tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                    I18n.T("正在升级 Basalt v" + selection + "…", "Upgrading Basalt to v" + selection + "…")));
+                return;
+            }
+            if (acting == ActionKind.RollbackUpdate && !String.IsNullOrEmpty(selection))
+            {
+                tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                    I18n.T("正在回滚 Basalt 至 v" + selection + "…", "Rolling back Basalt to v" + selection + "…")));
+                return;
+            }
+            tray.Update(current);
+        }
+
         private void OnToggleLanguage()
         {
             UiLanguage next = I18n.Toggle();
@@ -514,8 +544,9 @@ namespace BasaltTray
             updater.Relocalize();
             trayUpdater.Relocalize();
             current = control.RelocalizeView(current);
-            if (tray != null) tray.Update(current);
-            banner.Clear();
+            RefreshTrayForCurrentState();
+            if (!String.IsNullOrEmpty(banner.Warning))
+                banner.Warning = I18n.RelocalizeText(banner.Warning);
             if (menu != null)
             {
                 menu.ApplyLanguage();

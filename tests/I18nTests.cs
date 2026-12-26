@@ -9,6 +9,29 @@ using System.Windows.Input;
 
 namespace BasaltTray
 {
+    internal sealed class CctorOrderProbe : MarshalByRefObject
+    {
+        public string VerifyPathsDoesNotTriggerI18n()
+        {
+            string prev = Environment.GetEnvironmentVariable("BASALT_LANG");
+            try
+            {
+                Environment.SetEnvironmentVariable("BASALT_LANG", "zh-CN");
+                int port = Paths.Port; // 第一时间触发全新 AppDomain 的 Paths..cctor（严禁连带触发 I18n..cctor）
+                string langFile = Path.Combine(Paths.Home, "language.txt");
+                string cfgFile = Path.Combine(Paths.Home, "paths.json");
+                if (File.Exists(langFile) || File.Exists(cfgFile))
+                    return port > 0 ? "EXISTING:" + LanguageTag.Code(I18n.Current) : "BAD";
+                Environment.SetEnvironmentVariable("BASALT_LANG", "en-US");
+                return port.ToString() + ":" + LanguageTag.Code(I18n.Current);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("BASALT_LANG", prev);
+            }
+        }
+    }
+
     internal static partial class Tests
     {
         private static void I18nResolutionAndShortcutScenarios(string sandbox)
@@ -33,6 +56,19 @@ namespace BasaltTray
 
             PathSettings ps = Paths.ParsePathSettings("// JSONC\n{\"language\":\"en\"}", k => null);
             Check(ps.Language == "en-US", "paths.json 支持解析可选 language 字段");
+
+            // 验证隔离 AppDomain 下生产真实入口顺序（先触发 Paths..cctor 再访问 I18n.Current）绝无循环 .cctor（CRITICAL-1）
+            AppDomain isolated = AppDomain.CreateDomain("I18nCctorProbe", null, AppDomain.CurrentDomain.SetupInformation);
+            try
+            {
+                var probe = (CctorOrderProbe)isolated.CreateInstanceAndUnwrap(
+                    typeof(CctorOrderProbe).Assembly.FullName, typeof(CctorOrderProbe).FullName);
+                string probeRes = probe.VerifyPathsDoesNotTriggerI18n();
+                Check(probeRes.EndsWith(":en-US", StringComparison.Ordinal) ||
+                    probeRes.StartsWith("EXISTING:", StringComparison.Ordinal),
+                    "全新 AppDomain 先触发 Paths..cctor 绝不反向提前触发 I18n..cctor: " + probeRes);
+            }
+            finally { AppDomain.Unload(isolated); }
 
             var store = new LocalStore(Path.Combine(sandbox, "store"));
             Check(store.SavedLanguage == null, "未设置语言偏好时 SavedLanguage 为空");
@@ -79,6 +115,30 @@ namespace BasaltTray
                 "新创建快捷方式统一使用国际通用名称 Basalt Tray.lnk");
             loginLink.Set(false);
 
+            // 反例回归（HIGH-1）：当目录内存在指向无关目标的旧名「Basalt 本地模型.lnk」时，不阻断正式 Basalt Tray.lnk 创建与移除，亦不误删他人文件
+            dynamic shellForeign = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            try
+            {
+                dynamic lnkForeign = shellForeign.CreateShortcut(legacyLnk);
+                try
+                {
+                    lnkForeign.TargetPath = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    lnkForeign.Arguments = "/c echo foreign";
+                    lnkForeign.Save();
+                }
+                finally { Marshal.FinalReleaseComObject(lnkForeign); }
+            }
+            finally { Marshal.FinalReleaseComObject(shellForeign); }
+
+            Check(!loginLink.Exists, "无关程序的旧中文同名文件不被认领且不抛异常阻断");
+            loginLink.Set(true);
+            Check(loginLink.Exists && File.Exists(primaryLnk) && File.Exists(legacyLnk),
+                "存在无关旧名文件时仍可正常创建正式 Basalt Tray.lnk");
+            loginLink.Set(false);
+            Check(!loginLink.Exists && !File.Exists(primaryLnk) && File.Exists(legacyLnk),
+                "关闭自启动时仅移除本程序 Basalt Tray.lnk，绝不抛异常亦不误删无关旧名文件");
+            File.Delete(legacyLnk);
+
             // 4. Win32 NotifyIcon Tooltip 63 字符上限在中英文全 Mode + 超长模型名下均严格安全（C-5）
             var longSnap = new Snapshot {
                 Instance = "1-2-3",
@@ -123,6 +183,26 @@ namespace BasaltTray
             var upCoord = new UpdateCoordinator(new StubTrayUpdateEnv(new byte[0], new byte[0]), sandbox, sandbox);
             var trayCoord = new TraySelfUpdater(new StubTrayUpdateEnv(new byte[0], new byte[0]), sandbox, "1.5.0",
                 System.Reflection.Assembly.GetExecutingAssembly().Location);
+
+            // 验证失败态、暂缓态与 Mode.Fault 故障态热切换语言无残留（HIGH-2）
+            I18n.SetCurrent(UiLanguage.ZhCn);
+            View faultZh = View.Error(I18n.T("无法确认服务状态，暂不操作，稍后自动重试",
+                "Cannot verify service status; retrying automatically"));
+            string warnZh = I18n.T("本地服务鉴权未通过", "Local service authentication failed") + "：invalid token";
+            trayCoord.BeginCheck(); // 空 manifest 触发解析失败进入 TrayUpdatePhase.Failed
+            WaitTrayPhase(trayCoord, TrayUpdatePhase.Failed);
+            Check(trayCoord.Snapshot().Message.Contains("检查托盘更新未完成"), "中文态记录自更新失败提示");
+
+            I18n.SetCurrent(UiLanguage.EnUs);
+            View faultEn = rig.Engine.RelocalizeView(faultZh);
+            string warnEn = I18n.RelocalizeText(warnZh);
+            trayCoord.Relocalize();
+            Check(faultEn.Detail == "Cannot verify service status; retrying automatically" &&
+                warnEn == "Local service authentication failed: invalid token" &&
+                trayCoord.Snapshot().Message.Contains("Tray update check failed"),
+                "热切换至英文后，Mode.Fault、带后缀 API 警告与 TraySelfUpdater 失败态全部即时重本地化无中文残留");
+            trayCoord.Dismiss();
+            I18n.SetCurrent(UiLanguage.ZhCn);
 
             var f = new Flyout();
             var win = f.Window;
@@ -270,7 +350,7 @@ namespace BasaltTray
                     TargetVersion = "1.6.0",
                     TargetBytes = 115782,
                     Phase = TrayUpdatePhase.Available,
-                    Message = "Tray v1.6.0 ready · 113 KB\nHot update keeps Basalt online"
+                    Message = "Tray v1.6.0 ready · 113 KB\nZero-downtime tray update"
                 });
                 Keyboard.ClearFocus();
                 Capture(f, "en-self-update-dark");

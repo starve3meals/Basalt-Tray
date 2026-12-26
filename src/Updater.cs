@@ -1559,6 +1559,8 @@ namespace BasaltTray
         private long generation;
         private UpdateStatus status = new UpdateStatus();
         private Dictionary<string, string> stagedHashes;
+        private bool preparingExtracting;
+        private string deferredReasonRaw;
         private string cachedRollbackForVer = "";
         private long cachedBackupsWriteTicks = -1;
         private int cachedBackupsDirCount = -1;
@@ -1662,6 +1664,7 @@ namespace BasaltTray
                 cts = null;
                 if (status.Phase == UpdatePhase.ConfirmingRollback)
                 {
+                    deferredReasonRaw = null;
                     status.Phase = UpdatePhase.Idle;
                     status.Percent = 0;
                     status.Message = "";
@@ -1669,6 +1672,8 @@ namespace BasaltTray
                 else if (status.Phase == UpdatePhase.Checking || status.Phase == UpdatePhase.Preparing ||
                     status.Phase == UpdatePhase.NeedTrustConfirm)
                 {
+                    preparingExtracting = false;
+                    deferredReasonRaw = null;
                     status.Phase = status.Candidate != null && status.Candidate.LocalZipPath == null
                         ? UpdatePhase.Available : UpdatePhase.Idle;
                     status.Percent = 0;
@@ -1680,7 +1685,7 @@ namespace BasaltTray
             if (handler != null) handler();
         }
 
-        /// <summary>在用户即时热切换界面语言后，按当前阶段重生成引擎更新面板的摘要文案。</summary>
+        /// <summary>在用户即时热切换界面语言后，按当前阶段与子状态重生成引擎更新面板的摘要文案。</summary>
         internal void Relocalize()
         {
             bool changed = false;
@@ -1692,7 +1697,9 @@ namespace BasaltTray
                         if (!String.IsNullOrEmpty(status.Message)) { status.Message = ""; changed = true; }
                         break;
                     case UpdatePhase.Checking:
-                        status.Message = I18n.T("正在检查官方签名清单…", "Checking official signed release manifest…");
+                        status.Message = status.Candidate != null && status.Candidate.LocalZipPath != null
+                            ? I18n.T("正在核验本地归档元数据…", "Verifying local archive metadata…")
+                            : I18n.T("正在检查官方签名清单…", "Checking official signed release manifest…");
                         changed = true;
                         break;
                     case UpdatePhase.UpToDate:
@@ -1711,6 +1718,11 @@ namespace BasaltTray
                                 "New release v" + status.TargetVersion + " available (" + mib + " MiB)");
                             changed = true;
                         }
+                        else if (!String.IsNullOrEmpty(status.Message))
+                        {
+                            status.Message = I18n.RelocalizeText(status.Message);
+                            changed = true;
+                        }
                         break;
                     case UpdatePhase.NeedTrustConfirm:
                         if (!String.IsNullOrEmpty(status.TargetVersion))
@@ -1722,16 +1734,42 @@ namespace BasaltTray
                         }
                         break;
                     case UpdatePhase.Preparing:
-                        status.Message = status.Percent > 0
-                            ? I18n.T("正在下载 v" + status.TargetVersion + " · " + status.Percent + "%",
-                                "Downloading v" + status.TargetVersion + " · " + status.Percent + "%")
-                            : I18n.T("正在预检环境并准备 v" + status.TargetVersion + "…",
-                                "Checking environment and preparing v" + status.TargetVersion + "…");
+                        bool isLocal = status.Candidate != null && status.Candidate.LocalZipPath != null;
+                        bool isSigned = status.Candidate == null || status.Candidate.Signed;
+                        if (preparingExtracting)
+                        {
+                            status.Message = isSigned
+                                ? I18n.T("正在单句柄核验 SHA-256 并安全解包…", "Verifying SHA-256 and extracting safely…")
+                                : I18n.T("正在安全解包至临时目录…", "Extracting archive to staging folder…");
+                        }
+                        else if (isLocal)
+                        {
+                            status.Message = I18n.T("正在校验并解包本地 v" + status.TargetVersion + "…",
+                                "Verifying and unpacking local v" + status.TargetVersion + "…");
+                        }
+                        else
+                        {
+                            status.Message = status.Percent > 0
+                                ? I18n.T("正在下载 v" + status.TargetVersion + " · " + status.Percent + "%",
+                                    "Downloading v" + status.TargetVersion + " · " + status.Percent + "%")
+                                : I18n.T("正在预检环境并下载 v" + status.TargetVersion + "…",
+                                    "Checking environment and downloading v" + status.TargetVersion + "…");
+                        }
                         changed = true;
                         break;
                     case UpdatePhase.ReadyToApply:
-                        status.Message = I18n.T("v" + status.TargetVersion + " 已验证就绪，等待空闲切换",
-                            "v" + status.TargetVersion + " verified and staged, ready to apply");
+                        if (!String.IsNullOrEmpty(deferredReasonRaw))
+                        {
+                            string locReason = I18n.RelocalizeText(deferredReasonRaw);
+                            deferredReasonRaw = locReason;
+                            status.Message = I18n.T("v" + status.TargetVersion + " 已就绪，" + locReason,
+                                "v" + status.TargetVersion + " staged: " + locReason);
+                        }
+                        else
+                        {
+                            status.Message = I18n.T("v" + status.TargetVersion + " 已验证就绪，等待空闲切换",
+                                "v" + status.TargetVersion + " verified and staged, ready to apply");
+                        }
                         changed = true;
                         break;
                     case UpdatePhase.Applying:
@@ -1740,8 +1778,18 @@ namespace BasaltTray
                         changed = true;
                         break;
                     case UpdatePhase.ConfirmingRollback:
-                        status.Message = I18n.T("确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？",
-                            "Stop service and roll back Basalt to backup v" + status.RollbackVersion + "?");
+                        if (!String.IsNullOrEmpty(deferredReasonRaw))
+                        {
+                            string locRbReason = I18n.RelocalizeText(deferredReasonRaw);
+                            deferredReasonRaw = locRbReason;
+                            status.Message = I18n.T("回滚至 v" + status.RollbackVersion + " 暂缓：" + locRbReason,
+                                "Rollback to v" + status.RollbackVersion + " deferred: " + locRbReason);
+                        }
+                        else
+                        {
+                            status.Message = I18n.T("确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？",
+                                "Stop service and roll back Basalt to backup v" + status.RollbackVersion + "?");
+                        }
                         changed = true;
                         break;
                     case UpdatePhase.RollingBack:
@@ -1750,9 +1798,18 @@ namespace BasaltTray
                         changed = true;
                         break;
                     case UpdatePhase.Succeeded:
-                        status.Message = I18n.T("当前已运行 Basalt v" + status.InstalledVersion,
-                            "Now running Basalt v" + status.InstalledVersion);
+                        status.Message = !String.IsNullOrEmpty(status.Message)
+                            ? I18n.RelocalizeText(status.Message)
+                            : I18n.T("当前已运行 Basalt v" + status.InstalledVersion,
+                                "Now running Basalt v" + status.InstalledVersion);
                         changed = true;
+                        break;
+                    case UpdatePhase.Failed:
+                        if (!String.IsNullOrEmpty(status.Message))
+                        {
+                            status.Message = I18n.RelocalizeText(status.Message);
+                            changed = true;
+                        }
                         break;
                 }
             }
@@ -1780,6 +1837,7 @@ namespace BasaltTray
                 if (String.IsNullOrEmpty(status.RollbackVersion) || String.IsNullOrEmpty(status.RollbackBackupDir))
                     return;
                 generation++;
+                deferredReasonRaw = null;
                 status.Phase = UpdatePhase.ConfirmingRollback;
                 status.TargetVersion = status.RollbackVersion;
                 status.Percent = 0;
@@ -1990,6 +2048,8 @@ namespace BasaltTray
                     ReleaseInstaller.CompareVersions(status.Candidate.Version, status.InstalledVersion) <= 0)
                     return;
                 myGen = ++generation;
+                preparingExtracting = false;
+                deferredReasonRaw = null;
                 candidate = status.Candidate;
                 if (cts != null) cts.Dispose();
                 cts = new CancellationTokenSource();
@@ -2033,6 +2093,7 @@ namespace BasaltTray
                     token.ThrowIfCancellationRequested();
 
                     PublishIfCurrent(myGen, s => {
+                        preparingExtracting = true;
                         s.Percent = 95;
                         s.Message = candidate.Signed
                             ? I18n.T("正在单句柄核验 SHA-256 并安全解包…", "Verifying SHA-256 and extracting safely…")
@@ -2057,6 +2118,8 @@ namespace BasaltTray
                     {
                         if (!token.IsCancellationRequested && generation == myGen)
                         {
+                            preparingExtracting = false;
+                            deferredReasonRaw = null;
                             obsoleteStageDir = status.StagedDir;
                             stagedHashes = hashes;
                             status.Phase = UpdatePhase.ReadyToApply;
@@ -2108,6 +2171,7 @@ namespace BasaltTray
         internal void MarkApplying()
         {
             Publish(s => {
+                deferredReasonRaw = null;
                 s.Phase = UpdatePhase.Applying;
                 s.Message = I18n.T("正在停止服务、备份并切换至 v" + s.TargetVersion + "…",
                     "Stopping service, backing up, and switching to v" + s.TargetVersion + "…");
@@ -2119,6 +2183,7 @@ namespace BasaltTray
             Publish(s => {
                 if (s.Phase == UpdatePhase.Applying || s.Phase == UpdatePhase.ReadyToApply)
                 {
+                    deferredReasonRaw = reason;
                     s.Phase = UpdatePhase.ReadyToApply;
                     s.Message = I18n.T("v" + s.TargetVersion + " 已就绪，" + reason,
                         "v" + s.TargetVersion + " staged: " + reason);
@@ -2132,6 +2197,8 @@ namespace BasaltTray
             {
                 generation++;
                 stagedHashes = null;
+                preparingExtracting = false;
+                deferredReasonRaw = null;
                 cachedBackupsWriteTicks = -1;
                 status.InstalledVersion = newVersion;
                 status.Phase = UpdatePhase.Succeeded;
@@ -2148,6 +2215,7 @@ namespace BasaltTray
         internal void MarkRollingBack()
         {
             Publish(s => {
+                deferredReasonRaw = null;
                 s.Phase = UpdatePhase.RollingBack;
                 s.Percent = 100;
                 status.Message = I18n.T("正在停止服务并回退至备份版本 v" + s.RollbackVersion + "…",
@@ -2160,6 +2228,7 @@ namespace BasaltTray
             Publish(s => {
                 if (s.Phase == UpdatePhase.RollingBack || s.Phase == UpdatePhase.ConfirmingRollback)
                 {
+                    deferredReasonRaw = reason;
                     s.Phase = UpdatePhase.ConfirmingRollback;
                     s.Percent = 0;
                     s.Message = I18n.T("回滚至 v" + s.RollbackVersion + " 暂缓：" + reason,
@@ -2173,6 +2242,8 @@ namespace BasaltTray
             lock (sync)
             {
                 generation++;
+                preparingExtracting = false;
+                deferredReasonRaw = null;
                 cachedBackupsWriteTicks = -1;
                 status.InstalledVersion = restoredVersion;
                 status.TargetVersion = restoredVersion;

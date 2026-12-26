@@ -220,18 +220,32 @@ namespace BasaltTray
             finally { Marshal.FinalReleaseComObject(shell); }
         }
 
-        private bool VerifyExistingCandidate(string candidatePath)
+        private bool VerifyPrimaryCandidate()
         {
-            if (!File.Exists(candidatePath)) return false;
-            if ((File.GetAttributes(candidatePath) & FileAttributes.ReparsePoint) != 0 || !Link(candidatePath, false))
+            if (!File.Exists(primaryPath)) return false;
+            if ((File.GetAttributes(primaryPath) & FileAttributes.ReparsePoint) != 0 || !Link(primaryPath, false))
                 throw new IOException(I18n.T("同名快捷方式已被占用", "A shortcut with the same name is already used by another target"));
             return true;
+        }
+
+        private bool IsOwnedLegacyCandidate()
+        {
+            try
+            {
+                if (!File.Exists(legacyPath)) return false;
+                if ((File.GetAttributes(legacyPath) & FileAttributes.ReparsePoint) != 0) return false;
+                return Link(legacyPath, false);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private string ActiveStartupFileName()
         {
             if (File.Exists(primaryPath)) return Path.GetFileName(primaryPath);
-            if (File.Exists(legacyPath)) return Path.GetFileName(legacyPath);
+            if (IsOwnedLegacyCandidate()) return Path.GetFileName(legacyPath);
             return Path.GetFileName(primaryPath);
         }
 
@@ -249,8 +263,8 @@ namespace BasaltTray
         {
             get
             {
-                if (VerifyExistingCandidate(primaryPath)) return true;
-                if (VerifyExistingCandidate(legacyPath)) return true;
+                if (VerifyPrimaryCandidate()) return true;
+                if (IsOwnedLegacyCandidate()) return true;
                 return false;
             }
         }
@@ -259,7 +273,9 @@ namespace BasaltTray
         {
             if (enabled && DisabledByWindows)
                 throw new InvalidOperationException(I18n.T("系统已禁用此启动项", "This startup item is disabled in Windows Settings"));
-            if (Exists == enabled) return;
+            bool hasPrimary = VerifyPrimaryCandidate();
+            bool hasLegacy = IsOwnedLegacyCandidate();
+            if ((hasPrimary || hasLegacy) == enabled) return;
             if (enabled)
             {
                 string parent = Path.GetDirectoryName(primaryPath);
@@ -275,8 +291,8 @@ namespace BasaltTray
             }
             else
             {
-                if (VerifyExistingCandidate(primaryPath)) File.Delete(primaryPath);
-                if (VerifyExistingCandidate(legacyPath)) File.Delete(legacyPath);
+                if (hasPrimary) File.Delete(primaryPath);
+                if (hasLegacy) File.Delete(legacyPath);
             }
             if (Exists != enabled)
                 throw new IOException(I18n.T("快捷方式未生效", "Shortcut change did not take effect"));
