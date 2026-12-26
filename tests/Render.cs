@@ -119,12 +119,15 @@ namespace BasaltTray
                 Click(primary);
                 win.UpdateLayout();
                 Check(question.IsVisible && cancel.IsKeyboardFocused && !primary.IsVisible &&
-                    !f.Part<Border>("Options").IsVisible && !idle.IsEnabled && !f.Part<Grid>("Readings").IsVisible &&
-                    !meter.IsVisible && !f.Part<Border>("RamMeter").IsVisible && clicks==0,
-                    "确认默认取消，整体收起双读数与双进度条避免无标签孤条，收起时间选择");
+                    !f.Part<Grid>("ModelControlRow").IsVisible &&
+                    !f.Part<TextBlock>("QuestionSubHint").Text.Contains("…") &&
+                    !f.Part<Border>("Options").IsVisible && !idle.IsEnabled && f.Part<Grid>("Readings").IsVisible &&
+                    meter.IsVisible && f.Part<Border>("RamMeter").IsVisible && clicks==0,
+                    "确认默认聚焦取消，仅在主卡内原位切换无省略确认条，下方双列显存与系统内存小卡全程可见");
                 Check(win.ActualHeight==h && !area.IntersectsWith(Bounds(confirm,win)) &&
-                    Bounds(f.Part<TextBlock>("QuestionText"),win).Right < Bounds(cancel,win).Left,
-                    "确认不改变窗口高度，且继续按钮避开原热区");
+                    Bounds(f.Part<TextBlock>("QuestionText"),win).Right < Bounds(confirm,win).Left &&
+                    Bounds(confirm,win).Right < Bounds(cancel,win).Left,
+                    "确认不改变窗口高度，继续按钮避开原热区且三段横向零重叠");
                 Capture(f,prefix+"confirm");
                 primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(clicks==0 && question.IsVisible,"原按钮重复触发不授权");

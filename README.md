@@ -23,7 +23,7 @@
 
 ## 界面实拍
 
-原生 WPF 悬浮面板跟随 Windows 10 / 11 系统浅色与深色主题实时切换，首次启动按系统显示语言自动匹配**简体中文 / English**（点击顶栏 **`EN` / `中`** 微胶囊即可零重启即时热切换），支持全键盘方向键与 `Esc` 逐级导航，双轨等宽展示整卡显存（VRAM）与系统内存（RAM）实时水位。
+原生 WPF 悬浮面板跟随 Windows 10 / 11 系统浅色与深色主题实时切换，采用**置顶模型主控卡（内聚语义状态胶囊与 `管理台 ↗` 快捷入口）+ 独立双列 Bento 硬件遥测小卡（整卡显存 VRAM ∕ 系统内存 RAM）**分层架构；首次启动按系统显示语言自动匹配**简体中文 / English**（点击页脚版本号右侧 **`EN` / `中`** 微胶囊即可零重启即时热切换），支持全键盘方向键与 `Esc` 逐级导航。
 
 | 浅色外观 · 双轨硬件遥测 | 深色外观 · 自适应系统主题 |
 | :---: | :---: |
@@ -41,7 +41,7 @@
 
 ### 1. 纯粹零依赖原生二进制与双语即时切换（Zero-Dependency Native & Bilingual UI）
 - **无需安装额外 SDK 或 WebView 运行时**：完全基于 Windows 系统自带的 `.NET Framework 4.8` `csc.exe` 一步编译，零 NuGet 第三方包、零附属 `.resources.dll`、零新增监听端口、零推理流量代理。
-- **中英双语零重启热切换**：首次运行自动跟随 Windows 系统显示语言（`zh*` 默认简体中文，其他国际语种默认 `English`）；点击面板顶栏 **`EN` / `中`** 微胶囊即可毫秒级切换全界面、在途更新摘要与托盘悬停提示，保持 5 行基准高度零膨胀。
+- **中英双语零重启热切换**：首次运行自动跟随 Windows 系统显示语言（`zh*` 默认简体中文，其他国际语种默认 `English`）；点击面板底部版本号右侧 **`EN` / `中`** 微胶囊即可毫秒级切换全界面、在途更新摘要与托盘悬停提示，保持 4 行精简菜单基准高度零膨胀。
 
 ### 2. 按需显存驻留与精准双轨硬件遥测（On-Demand VRAM Lifecycle）
 - **懒加载守护（`--lazy`）**：登录系统后静默拉起 Basalt 进入零显存占用的「待命」态，第一条推理请求抵达时才按需装入权重；支持 `5 / 15 / 30 / 60 分钟` 空闲自动卸载（`/v1/unload`）。
@@ -150,7 +150,7 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API 端口（1 ~ 65535）
   "port": 17891,
-  // 可选：初始默认界面语言（"zh-CN" 或 "en-US"；面板顶栏手动切换后的 language.txt 优先级更高）
+  // 可选：初始默认界面语言（"zh-CN" 或 "en-US"；面板底部手动切换后的 language.txt 优先级更高）
   "language": "zh-CN",
   // 可选：ComfyUI-MCP 显卡交接状态文件与本会话 Local\ 互斥锁名称
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",
@@ -186,7 +186,7 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
 - 点击主卡片标题 **`模型名 ›`** 展开模型抽屉，悬停可查看完整模型 ID 与不可用原因。
 - **已加载**：当前实际驻留显存的模型；**首选**：供 OpenCode `tray-follow` 路由跟随的目标模型。
 - 当你在网页管理台修改了 `basalt_config.json`，或在 `models\` 目录放入了新的 `.basalt` 权重包但尚未登记时，**Basalt 服务管理** 行会自动亮起温和提醒，展开即可一键重启生效。
-- 点击面板顶栏 **`EN` / `中`** 可随时切换中英文界面；点击左下角 **`Basalt Tray · v1.5.0`** 可在线检查并热更新托盘自身。
+- 点击主卡右上角 **`管理台 ↗`** 一键打开 Basalt 网页管理端；点击面板底部 **`Basalt Tray · v1.5.0`** 可在线检查并热更新托盘自身，点击紧邻右侧的 **`EN` / `中`** 微胶囊可随时切换中英文界面。
 
 ### 配置 OpenCode 动态跟随（`basalt/tray-follow`）
 

@@ -208,7 +208,6 @@ namespace BasaltTray
         private void ApplyStaticLanguageLabels()
         {
             Window.Title = Brand.Title;
-            Part<TextBlock>("HeaderSubtitle").Text = I18n.T("本地模型", "Local LLM");
             Part<TextBlock>("LangBtnText").Text = I18n.IsEnglish ? "中" : "EN";
             string langTip = I18n.IsEnglish ? "切换界面语言为简体中文" : "Switch interface language to English";
             langBtn.ToolTip = langTip;
@@ -221,9 +220,10 @@ namespace BasaltTray
             AutomationProperties.SetName(cancel, I18n.T("取消恢复", "Cancel resume"));
             AutomationProperties.SetName(confirm, I18n.T("确认仍要恢复", "Proceed to resume anyway"));
 
-            string openText = I18n.T("打开 Basalt 管理页面", "Open Basalt Console");
-            Part<TextBlock>("OpenPanelLabel").Text = openText;
-            AutomationProperties.SetName(open, openText);
+            Part<TextBlock>("OpenPanelLabel").Text = I18n.T("管理台", "Console");
+            string openTip = I18n.T("打开 Basalt 管理页面", "Open Basalt Console");
+            open.ToolTip = openTip;
+            AutomationProperties.SetName(open, openTip);
 
             Part<TextBlock>("IdleMenuLabel").Text = I18n.T("空闲自动卸载", "Auto-Unload When Idle");
             Part<TextBlock>("AutorunLabel").Text = I18n.T("登录时自动启动", "Launch at Sign-In");
@@ -421,15 +421,38 @@ namespace BasaltTray
             SetColor("Switch", "#229380", "#097766");
             SetColor("Meter", "#70D6C1", "#128371");
             SetColor("RamMeter", "#6CA9D4", "#3B7A9E");
-            SetColor("QuestionBg", "#1A252F", "#E8EFF4");
+            SetColor("QuestionBg", "#1D252E", "#FFF8EC");
+            SetColor("CautionEdge", "#664B26", "#E5C190");
             SetColor("Focus", "#95D9FF", "#086CA8");
             SetColor("Blue", "#80B3FA", "#3171AE");
             SetColor("CardInk", "#F1F7FA", "#152D36");
             SetColor("CardMuted", "#B1C4CF", "#455F69");
             SetColor("SoftButton", "#264249", "#E0EFEC");
             SetColor("SoftBorder", "#47616D", "#C2D3D5");
-            SetColor("CardEdge", "#344651", "#DFE5EB");
-            SetColor("Rail", "#3D515D", "#D8E1E6");
+            SetColor("CardEdge", "#344651", "#D8E3E8");
+            SetColor("SubCardBg", "#212832", "#F5F8FA");
+            SetColor("SubCardEdge", "#313B47", "#E1E8EE");
+            SetColor("PillBtnBg", "#26313B", "#F8FAFC");
+            SetColor("PillBtnEdge", "#3C4C59", "#CFDCE3");
+            SetColor("PillReadyBg", "#1B3B36", "#DFF2EC");
+            SetColor("PillReadyEdge", "#2D5E56", "#B7DFD3");
+            SetColor("PillReadyInk", "#84E6D1", "#0A6657");
+            SetColor("PillWarnBg", "#392C1B", "#FDF0DF");
+            SetColor("PillWarnEdge", "#634B2A", "#EACA9E");
+            SetColor("PillWarnInk", "#F5C784", "#8F4D0A");
+            SetColor("PillBlueBg", "#1D2F44", "#E3EFFB");
+            SetColor("PillBlueEdge", "#335275", "#BDD6F2");
+            SetColor("PillBlueInk", "#9CC4FC", "#1F578C");
+            SetColor("PillFaultBg", "#3A2227", "#FCEBEC");
+            SetColor("PillFaultEdge", "#613740", "#ECC2C7");
+            SetColor("PillFaultInk", "#FFAAB1", "#9E2733");
+            SetColor("PillHandoffBg", "#2D2440", "#EFE9FA");
+            SetColor("PillHandoffEdge", "#4D3D6E", "#D5C5F0");
+            SetColor("PillHandoffInk", "#D1BAFA", "#5E3D91");
+            SetColor("PillQuietBg", "#26303A", "#EAF0F4");
+            SetColor("PillQuietEdge", "#3B4957", "#CFDCE4");
+            SetColor("PillQuietInk", "#C2CEDB", "#465869");
+            SetColor("Rail", "#364652", "#DCE4EA");
             SetColor("Link", "#70D6C1", "#096B5C");
             SetColor("Fault", "#FF959D", "#B43440");
             SetColor("Handoff", "#C1A4F6", "#7653AA");
@@ -437,9 +460,9 @@ namespace BasaltTray
             SetColor("NoticeColor", "#40311D", "#FFF3DC");
             SetColor("NoticeText", "#FFDC96", "#804604");
             var bg = new LinearGradientBrush { StartPoint = new Point(0,0), EndPoint = new Point(1,1) };
-            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#222D39" : "#F6F8FB").Color,0));
-            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#21313B" : "#F2F5F8").Color,.72));
-            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#20363F" : "#EFF3F7").Color,1));
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#222E3A" : "#F4F8FA").Color,0));
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#20323D" : "#EEF4F7").Color,.72));
+            bg.GradientStops.Add(new GradientStop(Brush(dark ? "#1E3640" : "#E9F1F4").Color,1));
             Part<Border>("Card").Background = bg;
             UpdateOptions(minutes,autorun);
             if (shown != null) Display(shown,shownAction,shownTarget);
@@ -534,6 +557,7 @@ namespace BasaltTray
                 bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
                     IsTraySelfTransitioning;
                 open.IsEnabled = !work && !busyApplying && shown.Data.Online;
+                langBtn.IsEnabled = !busyApplying;
                 startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
                 quit.IsEnabled = !work && !busyApplying &&
                     (shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
@@ -541,11 +565,20 @@ namespace BasaltTray
             RenderTrayUpdate();
         }
 
+        private bool IsKeepPausedQuitActive
+        {
+            get
+            {
+                return shown != null && shownAction != ActionKind.Resume &&
+                    shownAction != ActionKind.Stop && shownAction != ActionKind.Restart &&
+                    (shown.Mode == Mode.Paused || shown.Mode == Mode.Draining);
+            }
+        }
+
         private void RenderTrayUpdate()
         {
             string curVer = !String.IsNullOrEmpty(trayUpgrade.CurrentVersion)
                 ? trayUpgrade.CurrentVersion : TraySelfUpdater.CurrentAssemblyDisplayVersion();
-            Part<TextBlock>("FooterVersion").Text = "Basalt Tray · v" + curVer;
 
             var badge = Part<TextBlock>("TrayUpdateBadge");
             string badgeText = "";
@@ -602,6 +635,10 @@ namespace BasaltTray
                     dismissLabel = I18n.T("收起", "Dismiss");
                     break;
             }
+
+            // 页脚右侧同时处于「保持暂停并退出托盘」长文案且左侧存在更新徽标时，收敛版本前缀防与 [EN]/[中] 胶囊挤压
+            bool compactPrefix = badgeText.Length > 0 && IsKeepPausedQuitActive;
+            Part<TextBlock>("FooterVersion").Text = (compactPrefix ? "v" : "Basalt Tray · v") + curVer;
 
             badge.Text = badgeText;
             badge.Visibility = badgeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1139,18 +1176,39 @@ namespace BasaltTray
 
         private void ShowBadge(Mode mode, string label = null)
         {
-            string color;
+            string dotColor, pillBg, pillEdge, pillInk;
             switch (mode)
             {
-                case Mode.Ready: color = "Meter"; break;
-                case Mode.Draining: case Mode.Paused: case Mode.External: color = "Amber"; break;
-                case Mode.Busy: case Mode.Starting: color = "Blue"; break;
-                case Mode.Fault: case Mode.Offline: color = "Fault"; break;
-                case Mode.Handoff: color = "Handoff"; break;
-                default: color = "Quiet"; break;
+                case Mode.Ready:
+                    dotColor = "Meter"; pillBg = "PillReadyBg"; pillEdge = "PillReadyEdge"; pillInk = "PillReadyInk";
+                    break;
+                case Mode.Draining:
+                case Mode.Paused:
+                case Mode.External:
+                    dotColor = "Amber"; pillBg = "PillWarnBg"; pillEdge = "PillWarnEdge"; pillInk = "PillWarnInk";
+                    break;
+                case Mode.Busy:
+                case Mode.Starting:
+                    dotColor = "Blue"; pillBg = "PillBlueBg"; pillEdge = "PillBlueEdge"; pillInk = "PillBlueInk";
+                    break;
+                case Mode.Fault:
+                case Mode.Offline:
+                    dotColor = "Fault"; pillBg = "PillFaultBg"; pillEdge = "PillFaultEdge"; pillInk = "PillFaultInk";
+                    break;
+                case Mode.Handoff:
+                    dotColor = "Handoff"; pillBg = "PillHandoffBg"; pillEdge = "PillHandoffEdge"; pillInk = "PillHandoffInk";
+                    break;
+                default:
+                    dotColor = "Quiet"; pillBg = "PillQuietBg"; pillEdge = "PillQuietEdge"; pillInk = "PillQuietInk";
+                    break;
             }
-            Part<System.Windows.Shapes.Ellipse>("Dot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty,color);
-            Part<TextBlock>("Status").Text = label ?? Label(mode);
+            var pill = Part<Border>("StatusPill");
+            pill.SetResourceReference(Border.BackgroundProperty, pillBg);
+            pill.SetResourceReference(Border.BorderBrushProperty, pillEdge);
+            Part<System.Windows.Shapes.Ellipse>("Dot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotColor);
+            var statusBlock = Part<TextBlock>("Status");
+            statusBlock.SetResourceReference(TextBlock.ForegroundProperty, pillInk);
+            statusBlock.Text = label ?? Label(mode);
         }
 
         private static string GiB(double mib)
@@ -1308,7 +1366,7 @@ namespace BasaltTray
             icon.Data = Geometry.Parse(v.Action == ActionKind.Pause ?
                 "M0,0 H4 V14 H0 Z M8,0 H12 V14 H8 Z" : "M1,0 L12,7 L1,14 Z");
             SetDetail(hint);
-            Part<Grid>("Readings").Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
+            Part<Grid>("ModelControlRow").Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
             Part<Grid>("Question").Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
             if (asking)
             {
@@ -1319,6 +1377,27 @@ namespace BasaltTray
                 var qBlock = Part<TextBlock>("QuestionText");
                 qBlock.Text = reason;
                 qBlock.ToolTip = reason + " · " + hint;
+                string shortSub;
+                if (v.Risk == ResumeRisk.LowMemory && d.HasMemory)
+                {
+                    shortSub = I18n.IsEnglish
+                        ? "~" + GiB(d.Total - d.Used) + " free / ~" + GiB(v.ReleasedMiB) + " GiB"
+                        : "可用 " + GiB(d.Total - d.Used) + " / 需 " + GiB(v.ReleasedMiB) + " GiB";
+                }
+                else if (v.Risk == ResumeRisk.ExternalOwner)
+                {
+                    shortSub = d.HasMemory
+                        ? I18n.T("可用 " + GiB(d.Total - d.Used) + " GiB · 确认无占用",
+                            "~" + GiB(d.Total - d.Used) + " GiB free · GPU idle?")
+                        : I18n.T("请确认原程序已释放显卡", "Confirm external app freed GPU");
+                }
+                else
+                {
+                    shortSub = I18n.T("恢复后可能立即加载模型", "May load model into VRAM");
+                }
+                var qSub = Part<TextBlock>("QuestionSubHint");
+                qSub.Text = shortSub;
+                qSub.ToolTip = hint;
                 string helpSep = I18n.IsEnglish ? ", " : "，";
                 AutomationProperties.SetHelpText(cancel, reason + helpSep + hint);
                 AutomationProperties.SetHelpText(confirm, reason + helpSep + hint);
@@ -1385,21 +1464,33 @@ namespace BasaltTray
             ShowAction(v,action);
             DisplayModels(v,work);
             RenderMaintenance(work);
-            const double BarFullWidth = 296.0;
+            const double DualBarFallbackWidth = 134.0;
             Part<TextBlock>("Used").Text = d.HasMemory ? GiB(d.Used) : "—";
             Part<TextBlock>("Capacity").Text = d.HasMemory ? "/ " + GiB(d.Total) + " GiB" : "";
-            double vramRatio = d.HasMemory ? Math.Max(0.0, Math.Min(1.0, d.Used / d.Total)) : 0.0;
-            Part<Border>("Meter").Width = BarFullWidth * vramRatio;
+            double vramRatio = d.HasMemory && d.Total > 0 ? Math.Max(0.0, Math.Min(1.0, d.Used / d.Total)) : 0.0;
+            double vramRailWidth = Part<Grid>("Bar").ActualWidth > 0 ? Part<Grid>("Bar").ActualWidth : DualBarFallbackWidth;
+            Part<Border>("Meter").Width = vramRailWidth * vramRatio;
             Part<TextBlock>("Temp").Text = Math.Round(d.Temperature) + " °C";
             Part<StackPanel>("Heat").Visibility = d.Temperature > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             Part<TextBlock>("RamUsed").Text = d.HasRam ? d.RamUsedGiB.ToString("0.0", CultureInfo.InvariantCulture) : "—";
             Part<TextBlock>("RamCapacity").Text = d.HasRam
                 ? "/ " + d.RamTotalGiB.ToString("0.0", CultureInfo.InvariantCulture) + " GiB" : "";
-            double ramRatio = d.HasRam ? Math.Max(0.0, Math.Min(1.0, d.RamUsedGiB / d.RamTotalGiB)) : 0.0;
-            Part<Border>("RamMeter").Width = BarFullWidth * ramRatio;
-            bool keepPaused = action != ActionKind.Resume && action != ActionKind.Stop &&
-                action != ActionKind.Restart && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
+            double ramRatio = d.HasRam && d.RamTotalGiB > 0 ? Math.Max(0.0, Math.Min(1.0, d.RamUsedGiB / d.RamTotalGiB)) : 0.0;
+            double ramRailWidth = Part<Grid>("RamBar").ActualWidth > 0 ? Part<Grid>("RamBar").ActualWidth : DualBarFallbackWidth;
+            Part<Border>("RamMeter").Width = ramRailWidth * ramRatio;
+            var ramPercent = Part<TextBlock>("RamPercent");
+            if (d.HasRam && d.RamTotalGiB > 0)
+            {
+                ramPercent.Text = Math.Round(ramRatio * 100.0).ToString("0", CultureInfo.InvariantCulture) + "%";
+                ramPercent.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ramPercent.Text = "";
+                ramPercent.Visibility = Visibility.Collapsed;
+            }
+            bool keepPaused = IsKeepPausedQuitActive;
             string quitLabel = keepPaused
                 ? I18n.T("保持暂停并退出托盘", "Keep Paused & Quit")
                 : I18n.T("退出托盘", "Quit Tray");
@@ -1409,6 +1500,7 @@ namespace BasaltTray
             bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
                 IsTraySelfTransitioning;
             open.IsEnabled = !work && !busyApplying && d.Online;
+            langBtn.IsEnabled = !busyApplying;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
             quit.IsEnabled = !work && !busyApplying && (v.Mode != Mode.Draining || v.Action == ActionKind.Finish);
             RenderTrayUpdate();

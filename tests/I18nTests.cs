@@ -221,11 +221,14 @@ namespace BasaltTray
                 win.UpdateLayout();
                 double zhBaseHeight = win.ActualHeight;
 
-                Check(f.Part<TextBlock>("HeaderSubtitle").Text == "本地模型" &&
+                Check(f.Part<TextBlock>("BrandTitle").Text == "Basalt" &&
+                    f.Part<TextBlock>("OpenPanelLabel").Text == "管理台" &&
+                    AutomationProperties.GetName(f.Part<Button>("OpenPanel")) == "打开 Basalt 管理页面" &&
                     f.Part<TextBlock>("LangBtnText").Text == "EN" &&
                     f.Part<TextBlock>("VramLabel").Text == "整卡显存" &&
+                    f.Part<TextBlock>("RamPercent").Text == "62%" &&
                     f.Part<TextBlock>("FooterVersion").Text == "Basalt Tray · v" + curVer,
-                    "中文态顶栏微胶囊显示 EN 且版本号为 v" + curVer);
+                    "中文态主卡右上显示管理台胶囊、页脚微胶囊显示 EN 且版本号为 v" + curVer);
 
                 // 刷新 v1.5.0 中文版预览图（带顶栏 [EN] 微胶囊）
                 Keyboard.ClearFocus();
@@ -244,17 +247,18 @@ namespace BasaltTray
                     f.Display(reloc);
                 };
 
-                // 单击顶栏 [EN] 微胶囊 -> 即时无重启切换至纯英文界面
+                // 单击页脚版本号右侧 [EN] 微胶囊 -> 即时无重启切换至纯英文界面
                 Click(f.Part<Button>("LangBtn"));
                 win.UpdateLayout();
                 double enBaseHeight = win.ActualHeight;
 
                 Check(I18n.Current == UiLanguage.EnUs &&
-                    f.Part<TextBlock>("HeaderSubtitle").Text == "Local LLM" &&
+                    f.Part<TextBlock>("BrandTitle").Text == "Basalt" &&
+                    f.Part<TextBlock>("OpenPanelLabel").Text == "Console" &&
+                    AutomationProperties.GetName(f.Part<Button>("OpenPanel")) == "Open Basalt Console" &&
                     f.Part<TextBlock>("LangBtnText").Text == "中" &&
                     f.Part<TextBlock>("VramLabel").Text == "GPU VRAM" &&
                     f.Part<TextBlock>("RamLabel").Text == "Host RAM" &&
-                    f.Part<TextBlock>("OpenPanelLabel").Text == "Open Basalt Console" &&
                     f.Part<TextBlock>("IdleMenuLabel").Text == "Auto-Unload When Idle" &&
                     f.Part<TextBlock>("Interval").Text == "30 min" &&
                     f.Part<TextBlock>("AutorunLabel").Text == "Launch at Sign-In" &&
@@ -262,20 +266,23 @@ namespace BasaltTray
                     f.Part<TextBlock>("UpdateMenuLabel").Text == "Basalt Engine Update" &&
                     f.Part<TextBlock>("QuitText").Text == "Quit Tray" &&
                     f.Part<TextBlock>("Hint").Text.Contains("Auto-unloads in ~"),
-                    "点击顶栏 [EN] 后全界面与在途倒计时瞬间切换为纯正英文，零残留旧语种");
+                    "点击页脚 [EN] 后全界面与在途倒计时瞬间切换为纯正英文，零残留旧语种");
 
                 Check(Math.Abs(enBaseHeight - zhBaseHeight) < 0.5,
-                    "中英热切换保持主菜单 5 行基准高度零膨胀 (" + zhBaseHeight + " vs " + enBaseHeight + ")");
+                    "中英热切换保持主菜单 4 行基准高度零膨胀 (" + zhBaseHeight + " vs " + enBaseHeight + ")");
 
-                // 像素级几何防截断与防碰撞核验（C-1 / C-2）
-                double vramNumLeft = Bounds(f.Part<TextBlock>("Used"), win).Left;
-                double ramNumLeft = Bounds(f.Part<TextBlock>("RamUsed"), win).Left;
-                Check(Math.Abs(vramNumLeft - ramNumLeft) < 0.5 &&
-                    Bounds(f.Part<TextBlock>("VramLabel"), win).Right <= vramNumLeft,
-                    "英文 GPU VRAM 与 Host RAM 经 SharedSizeGroup 精确等宽对齐且零截断");
-                Check(Bounds(f.Part<Button>("LangBtn"), win).Right + 8 <
-                    Bounds(f.Part<System.Windows.Shapes.Ellipse>("Dot"), win).Left,
-                    "顶栏语言微胶囊与右侧状态指示留有充裕安全间距");
+                // 像素级几何防截断与防碰撞核验（无顶栏主卡眉栏 + 双列 Bento 硬件小卡 + 页脚版本旁语言胶囊）
+                Check(Bounds(f.Part<Grid>("Readings"), win).Top >= Bounds(f.Part<Border>("Card"), win).Bottom + 4 &&
+                    Math.Abs(Bounds(f.Part<TextBlock>("Used"), win).Top - Bounds(f.Part<TextBlock>("RamUsed"), win).Top) < 0.5 &&
+                    Bounds(f.Part<TextBlock>("VramLabel"), win).Right <= Bounds(f.Part<StackPanel>("Heat"), win).Left &&
+                    Bounds(f.Part<TextBlock>("RamLabel"), win).Right <= Bounds(f.Part<TextBlock>("RamPercent"), win).Left,
+                    "双列 Bento 硬件小卡与主卡独立分层、左右等高对齐且标签与温度/百分比零截断");
+                Check(Bounds(f.Part<TextBlock>("BrandTitle"), win).Right < Bounds(f.Part<Border>("StatusPill"), win).Left &&
+                    Bounds(f.Part<Border>("StatusPill"), win).Right + 8 <= Bounds(f.Part<Button>("OpenPanel"), win).Left,
+                    "主卡眉栏品牌、着色状态胶囊与右上 Console 快捷胶囊间距充裕");
+                Check(Bounds(f.Part<Button>("TrayUpdateBtn"), win).Right <= Bounds(f.Part<Button>("LangBtn"), win).Left &&
+                    Bounds(f.Part<Button>("LangBtn"), win).Right + 8 < Bounds(f.Part<Button>("Quit"), win).Left,
+                    "页脚版本号、语言切换微胶囊与右侧退出按钮零重叠");
 
                 // 捕获英文版日常浅色与深色高清实拍图（供 README.en.md 使用）
                 Keyboard.ClearFocus();
@@ -369,7 +376,7 @@ namespace BasaltTray
                 Keyboard.ClearFocus();
                 Capture(f, "dark-v150-self-update");
 
-                // 英文版恢复风险内嵌确认框无碰撞断言（C-2）
+                // 英文版恢复风险内嵌确认框无碰撞断言（C-2）及页脚长退出文案+更新徽标极端并发防撞断言
                 I18n.SetCurrent(UiLanguage.EnUs);
                 f.ApplyLanguage();
                 f.UpdateTraySelf(new TrayUpdateStatus { CurrentVersion = curVer, Phase = TrayUpdatePhase.Idle });
@@ -379,10 +386,29 @@ namespace BasaltTray
                 Click(f.Part<Button>("Primary"));
                 win.UpdateLayout();
                 Check(f.Part<Grid>("Question").IsVisible &&
+                    f.Part<Grid>("Readings").IsVisible &&
                     f.Part<TextBlock>("QuestionText").Text == "External pause" &&
                     Bounds(f.Part<TextBlock>("QuestionText"), win).Right <
+                    Bounds(f.Part<Button>("ConfirmResume"), win).Left &&
+                    Bounds(f.Part<Button>("ConfirmResume"), win).Right <
                     Bounds(f.Part<Button>("CancelResume"), win).Left,
-                    "英文恢复确认框采用 DockPanel 布局，警告标题与 Cancel/Proceed 按钮零碰撞");
+                    "英文恢复确认框不遮挡下方双列显存/内存卡，且警告标题与 Proceed/Cancel 按钮零碰撞");
+
+                PressEscape(win);
+                var pausedKeepQuit = new View(Mode.Paused, ActionKind.Resume, cfgSnap, "Model unloaded");
+                f.Display(pausedKeepQuit);
+                f.UpdateTraySelf(new TrayUpdateStatus {
+                    CurrentVersion = curVer,
+                    TargetVersion = "1.6.0",
+                    TargetBytes = 115782,
+                    Phase = TrayUpdatePhase.Available,
+                    Message = "Tray v1.6.0 ready"
+                });
+                win.UpdateLayout();
+                Check(f.Part<TextBlock>("FooterVersion").Text == "v" + curVer &&
+                    f.Part<TextBlock>("QuitText").Text == "Keep Paused & Quit" &&
+                    Bounds(f.Part<Button>("LangBtn"), win).Right + 6 < Bounds(f.Part<Button>("Quit"), win).Left,
+                    "页脚在暂停长退出文案与更新徽标并发时自动收敛版本前缀，确保语言微胶囊与退出按钮零挤压");
             }
             finally
             {

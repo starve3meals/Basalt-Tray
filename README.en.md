@@ -23,7 +23,7 @@ On-Demand VRAM Residency · Instant EN/中文 Bilingual UI · ComfyUI GPU Handof
 
 ## Interface Gallery
 
-Native WPF flyout built to blend seamlessly into Windows 10 and Windows 11, featuring automatic OS locale detection (**English** by default on non-Chinese systems, with one-click **`中` / `EN`** hot-switching in the header), automatic light/dark theme tracking, full keyboard navigation (`Tab`, arrow keys, and `Esc`), and dual-track tabular telemetry for GPU VRAM and host RAM.
+Native WPF flyout built to blend seamlessly into Windows 10 and Windows 11, structured into a **top Hero Model Card (with inline status pill and `Console ↗` shortcut) + dedicated 2-column Bento Hardware Telemetry cards (GPU VRAM & Host RAM)**. Features automatic OS locale detection (**English** by default on non-Chinese systems, with one-click **`中` / `EN`** hot-switching next to the footer version), automatic light/dark theme tracking, and full keyboard navigation (`Tab`, arrow keys, and `Esc`).
 
 | Light Theme · Dual Hardware Telemetry | Dark Theme · System Theme Sync |
 | :---: | :---: |
@@ -41,7 +41,7 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 
 ### 1. Zero-Dependency Native Binary & Instant Bilingual UI
 - **No SDKs, No NuGet, No Electron/WebView**: Compiles directly with the built-in Windows `.NET Framework 4.8` C# compiler (`csc.exe`) into a single self-contained native executable (`~240 KB`, zero satellite `.resources.dll` files). Adds zero listening ports and never proxies inference traffic.
-- **Native English & Simplified Chinese Hot-Switch**: Automatically matches your Windows UI language on first launch (`English` on all non-`zh*` systems, `简体中文` on `zh*` systems), with an inline header pill (**`中` / `EN`**) to toggle the entire UI, in-flight status summaries, and tray tooltips instantly without restarting or expanding the 5-row baseline height.
+- **Native English & Simplified Chinese Hot-Switch**: Automatically matches your Windows UI language on first launch (`English` on all non-`zh*` systems, `简体中文` on `zh*` systems), with a compact footer pill (**`中` / `EN`**) next to the version badge to toggle the entire UI, in-flight status summaries, and tray tooltips instantly without restarting or expanding the 4-row baseline height.
 
 ### 2. On-Demand VRAM Lifecycle & Dual-Track Telemetry
 - **Lazy-Load Supervision (`--lazy`)**: Silently launches Basalt at sign-in with zero VRAM footprint, loading weights only when the first inference request arrives, and automatically unloading after `5 / 15 / 30 / 60 min` of inactivity (`/v1/unload`).
@@ -150,7 +150,7 @@ To point `Basalt Tray` to a custom drive, port, or initial language, create `%LO
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API port (1..65535)
   "port": 17891,
-  // Optional initial UI language ("en-US" or "zh-CN"; interactive header toggle saved in language.txt takes priority)
+  // Optional initial UI language ("en-US" or "zh-CN"; interactive footer toggle saved in language.txt takes priority)
   "language": "en-US",
   // Optional ComfyUI-MCP handoff reservation file and Local\ mutex name
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",

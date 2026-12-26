@@ -861,11 +861,12 @@ namespace BasaltTray
                 Check(f.Part<Grid>("RamRow").IsVisible &&
                     f.Part<TextBlock>("RamUsed").Text == "37.5" &&
                     f.Part<TextBlock>("RamCapacity").Text == "/ 63.4 GiB" &&
-                    f.Part<Border>("Meter").Width > 260 &&
-                    f.Part<Border>("RamMeter").Width > 170 && f.Part<Border>("RamMeter").Width < 185 &&
+                    f.Part<TextBlock>("RamPercent").Text == "59%" &&
+                    f.Part<Border>("Meter").Width > 115 && f.Part<Border>("Meter").Width <= 134 &&
+                    f.Part<Border>("RamMeter").Width > 74 && f.Part<Border>("RamMeter").Width < 85 &&
                     f.Part<TextBlock>("Used").FontSize == f.Part<TextBlock>("RamUsed").FontSize &&
                     f.Part<TextBlock>("ServiceCaption").Text == "配置已改 · 需重启",
-                    "主卡片以统一字号和独立双进度条同屏展示显存与系统内存，服务管理行提示配置变更需重启");
+                    "独立双列 Bento 硬件小卡以统一字号同屏展示显存、温度与系统内存及百分比，服务管理行提示配置变更需重启");
                 Click(f.Part<Button>("ServiceMenu"));
                 Check(f.Part<TextBlock>("ServiceHint").IsVisible &&
                     f.Part<TextBlock>("ServiceHint").Text.Contains("DeepSeek-R1-NVFP4.basalt"),
@@ -936,9 +937,10 @@ namespace BasaltTray
                 Check(Math.Abs(pausedHeightWithRam - baseHeight) < 0.5, "增加系统内存行后卡片与窗口基准高度保持恒定");
                 Click(f.Part<Button>("Primary"));
                 win.UpdateLayout();
-                Check(f.Part<Grid>("Question").IsVisible && !f.Part<Grid>("Readings").IsVisible &&
+                Check(f.Part<Grid>("Question").IsVisible && !f.Part<Grid>("ModelControlRow").IsVisible &&
+                    f.Part<Grid>("Readings").IsVisible &&
                     Math.Abs(win.ActualHeight - pausedHeightWithRam) < 0.5,
-                    "含系统内存读数时进入二次确认窗口高度仍零抖动");
+                    "含系统内存读数时进入二次确认不遮挡下方独立硬件小卡且窗口高度零抖动");
                 Click(f.Part<Button>("CancelResume"));
             }
             finally { f.AllowClose = true; win.Close(); }
