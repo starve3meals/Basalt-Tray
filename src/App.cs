@@ -12,7 +12,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Basalt Tray")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 [assembly: AssemblyDescription("Native Windows system tray supervisor for the Basalt local LLM engine")]
 
 namespace BasaltTray

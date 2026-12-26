@@ -230,7 +230,7 @@ namespace BasaltTray
                     f.Part<TextBlock>("FooterVersion").Text == "Basalt Tray · v" + curVer,
                     "中文态主卡右上显示管理台胶囊、页脚微胶囊显示 EN 且版本号为 v" + curVer);
 
-                // 刷新 v1.5.0 中文版预览图（带顶栏 [EN] 微胶囊）
+                // 刷新 v1.6.0 中文版预览图（带页脚 [EN] 微胶囊）
                 Keyboard.ClearFocus();
                 Capture(f, "light");
                 f.Theme(true);
@@ -354,24 +354,24 @@ namespace BasaltTray
                 f.Display(rig.Engine.RelocalizeView(zhReady));
                 f.UpdateTraySelf(new TrayUpdateStatus {
                     CurrentVersion = curVer,
-                    TargetVersion = "1.6.0",
+                    TargetVersion = "1.7.0",
                     TargetBytes = 115782,
                     Phase = TrayUpdatePhase.Available,
-                    Message = "Tray v1.6.0 ready · 113 KB\nZero-downtime tray update"
+                    Message = "Tray v1.7.0 ready · 113 KB\nZero-downtime tray update"
                 });
                 Keyboard.ClearFocus();
                 Capture(f, "en-self-update-dark");
 
-                // 刷新中文版托盘原位热自更新 v1.5.0 实拍图
+                // 刷新中文版托盘原位热自更新 v1.6.0 实拍图
                 I18n.SetCurrent(UiLanguage.ZhCn);
                 f.ApplyLanguage();
                 f.Display(rig.Engine.RelocalizeView(zhReady));
                 f.UpdateTraySelf(new TrayUpdateStatus {
                     CurrentVersion = curVer,
-                    TargetVersion = "1.6.0",
+                    TargetVersion = "1.7.0",
                     TargetBytes = 115782,
                     Phase = TrayUpdatePhase.Available,
-                    Message = "发现托盘新版本 v1.6.0 · 113 KB\n热更新全程不中断模型服务"
+                    Message = "发现托盘新版本 v1.7.0 · 113 KB\n热更新全程不中断模型服务"
                 });
                 Keyboard.ClearFocus();
                 Capture(f, "dark-v150-self-update");
@@ -380,8 +380,8 @@ namespace BasaltTray
                 I18n.SetCurrent(UiLanguage.EnUs);
                 f.ApplyLanguage();
                 f.UpdateTraySelf(new TrayUpdateStatus {
-                    CurrentVersion = curVer, TargetVersion = "1.6.0", TargetBytes = 115782,
-                    Phase = TrayUpdatePhase.Available, Message = "Tray v1.6.0 ready"
+                    CurrentVersion = curVer, TargetVersion = "1.7.0", TargetBytes = 115782,
+                    Phase = TrayUpdatePhase.Available, Message = "Tray v1.7.0 ready"
                 });
                 var extPaused = new View(Mode.External, ActionKind.Resume, cfgSnap,
                     "Paused externally, confirm to take over");
@@ -441,7 +441,7 @@ namespace BasaltTray
                 // 验证托盘自更新进入 Applying 时立即收起 asking 确认框（HIGH-2）
                 Check(f.Part<Grid>("Question").IsVisible, "前置处于确认态");
                 f.UpdateTraySelf(new TrayUpdateStatus {
-                    CurrentVersion = curVer, TargetVersion = "1.6.0", Phase = TrayUpdatePhase.Applying,
+                    CurrentVersion = curVer, TargetVersion = "1.7.0", Phase = TrayUpdatePhase.Applying,
                     Message = "Restarting tray…"
                 });
                 win.UpdateLayout();
@@ -476,10 +476,10 @@ namespace BasaltTray
                 f.Display(pausedKeepQuit);
                 f.UpdateTraySelf(new TrayUpdateStatus {
                     CurrentVersion = curVer,
-                    TargetVersion = "1.6.0",
+                    TargetVersion = "1.7.0",
                     TargetBytes = 115782,
                     Phase = TrayUpdatePhase.Available,
-                    Message = "Tray v1.6.0 ready"
+                    Message = "Tray v1.7.0 ready"
                 });
                 win.UpdateLayout();
                 Check(f.Part<TextBlock>("FooterVersion").Text == "v" + curVer &&

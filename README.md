@@ -54,7 +54,7 @@
 ### 4. 内置 Minisign 密码学验签升级、配额回滚与托盘无感热更新（Verified Upgrades & Hot Self-Update）
 - **Basalt 引擎安全升级**：纯 C# 内置实现 `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512`（Minisign 规范），固定官方公钥离线核验 `release.json.minisig`、受信任注释标签与单句柄 `SHA-256`，前置检查 NVIDIA 驱动主版本、`uv.exe` 与磁盘余量。
 - **增量资产保护与一键回滚**：在显卡互斥锁保护下仅按受管清单备份并替换引擎文件，100% 保留 `bin\` 下的 `FFmpeg` / `cuBLAS` DLL、模型权重、配置文件及个人手工备份；自动留存最近 2 份受管升级备份，发现新版回归可经全量哈希复核一键回退。
-- **托盘自身热更新**：点击面板左下角 `Basalt Tray · v1.5.0` 即可在线检查托盘更新，核验 `SHA-256` 与程序集标识元数据后原位原子替换并通过 `--relaunch` 互斥锁平滑交接重启，**全程不中断正在运行的 Basalt 服务**，并自动同步已安装的 OpenCode 插件。
+- **托盘自身热更新**：点击面板左下角 `Basalt Tray · v1.6.0` 即可在线检查托盘更新，核验 `SHA-256` 与程序集标识元数据后原位原子替换并通过 `--relaunch` 互斥锁平滑交接重启，**全程不中断正在运行的 Basalt 服务**，并自动同步已安装的 OpenCode 插件。
 
 ### 5. OpenCode 实时选模跟随与推理档位透传（Dynamic OpenCode Routing）
 - 配套插件 [`opencode/basalt-tray.js`](./opencode/basalt-tray.js) 利用 `experimental.model.resolve` 让所有绑定 `basalt/tray-follow` 的 Agent 实时跟随托盘首选模型切换，无需重开终端或改配置文件。
@@ -99,7 +99,7 @@ stateDiagram-v2
 
 ### 方式一：下载预编译 Release（推荐）
 
-1. 前往 [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) 下载最新的 `BasaltTray-v1.5.0-windows-x64.zip`（可通过随附 `SHA256SUMS.txt` 校验完整性）并解压至固定目录（例如 `D:\Basalt-Tray`）。
+1. 前往 [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) 下载最新的 `BasaltTray-v1.6.0-windows-x64.zip`（可通过随附 `SHA256SUMS.txt` 校验完整性）并解压至固定目录（例如 `D:\Basalt-Tray`）。
 2. 若你的 Basalt 未安装在默认路径 `D:\Basalt`，请先参阅下方 [自定义路径配置](#路径与环境配置) 创建 `paths.json`。
 3. 在解压目录打开 PowerShell 注册当前用户快捷方式并启动托盘：
 
@@ -186,7 +186,7 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
 - 点击主卡片标题 **`模型名 ›`** 展开模型抽屉，悬停可查看完整模型 ID 与不可用原因。
 - **已加载**：当前实际驻留显存的模型；**首选**：供 OpenCode `tray-follow` 路由跟随的目标模型。
 - 当你在网页管理台修改了 `basalt_config.json`，或在 `models\` 目录放入了新的 `.basalt` 权重包但尚未登记时，**Basalt 服务管理** 行会自动亮起温和提醒，展开即可一键重启生效。
-- 点击主卡右上角 **`管理台 ↗`** 一键打开 Basalt 网页管理端；点击面板底部 **`Basalt Tray · v1.5.0`** 可在线检查并热更新托盘自身，点击紧邻右侧的 **`EN` / `中`** 微胶囊可随时切换中英文界面。
+- 点击主卡右上角 **`管理台 ↗`** 一键打开 Basalt 网页管理端；点击面板底部 **`Basalt Tray · v1.6.0`** 可在线检查并热更新托盘自身，点击紧邻右侧的 **`EN` / `中`** 微胶囊可随时切换中英文界面。
 
 ### 配置 OpenCode 动态跟随（`basalt/tray-follow`）
 
