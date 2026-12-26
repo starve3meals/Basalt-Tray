@@ -8,7 +8,7 @@
 
 按需显存驻留 · ComfyUI 跨进程显卡礼让 · Minisign 签名原子升级与回滚 · OpenCode 动态模型跟随
 
-[![Release](https://img.shields.io/github/v/release/starve3meals/Basalt-Tray?style=flat-square&label=Release&color=0e8a6d)](https://github.com/starve3meals/Basalt-Tray/releases/latest)
+[![Release](https://img.shields.io/github/v/release/starve3meals/Basalt-Tray?display_name=tag&cacheSeconds=300&style=flat-square&label=Release&color=0e8a6d)](https://github.com/starve3meals/Basalt-Tray/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Runtime](https://img.shields.io/badge/.NET%20Framework-4.8%20Built--in-512BD4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
 [![Dependencies](https://img.shields.io/badge/NuGet%20Dependencies-0-16a34a?style=flat-square)](./build.ps1)
