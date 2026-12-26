@@ -539,7 +539,7 @@ namespace BasaltTray
             bool showProgress = upgrade.Phase == UpdatePhase.Preparing || transitioning;
             Part<Grid>("UpdateProgressRail").Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
             int pct = transitioning ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
-            Part<Border>("UpdateProgressBar").Width = 300.0 * (pct / 100.0);
+            Part<Border>("UpdateProgressBar").Width = 298.0 * (pct / 100.0);
 
             string primaryText = "检查更新";
             bool primaryEnabled = !work && !asking && !transitioning;
@@ -1020,7 +1020,7 @@ namespace BasaltTray
             ShowAction(v,action);
             DisplayModels(v,work);
             RenderMaintenance(work);
-            const double BarFullWidth = 298.0;
+            const double BarFullWidth = 296.0;
             Part<TextBlock>("Used").Text = d.HasMemory ? GiB(d.Used) : "—";
             Part<TextBlock>("Capacity").Text = d.HasMemory ? "/ " + GiB(d.Total) + " GiB" : "";
             double vramRatio = d.HasMemory ? Math.Max(0.0, Math.Min(1.0, d.Used / d.Total)) : 0.0;

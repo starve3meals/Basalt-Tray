@@ -905,6 +905,24 @@ namespace BasaltTray
                 Click(f.Part<Button>("UpdatePrimary"));
                 Check(rollbackConfirms == 1, "显式点击确认回滚后才派发回滚执行动作");
 
+                // 验证 100% 满载与切换进度条宽度与各自底轨 ActualWidth 精确相等、零像素溢出
+                var fullSnap = new Snapshot {
+                    Instance = "srv-full", Model = "qwen4-35b-a3b", EngineVersion = "0.11.0",
+                    Loaded = true, Used = 24463, Total = 24463, Temperature = 65,
+                    RamUsedGiB = 63.4, RamTotalGiB = 63.4
+                };
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.11.0", TargetVersion = "0.12.0",
+                    Phase = UpdatePhase.Applying, Percent = 100, Message = "正在切换…"
+                });
+                f.Display(new View(Mode.Ready, ActionKind.Pause, fullSnap, "已加载"));
+                win.UpdateLayout();
+                Check(Math.Abs(f.Part<Border>("Meter").ActualWidth - f.Part<Grid>("Bar").ActualWidth) < 0.01 &&
+                    Math.Abs(f.Part<Border>("RamMeter").ActualWidth - f.Part<Grid>("RamBar").ActualWidth) < 0.01 &&
+                    Math.Abs(f.Part<Border>("UpdateProgressBar").ActualWidth - f.Part<Grid>("UpdateProgressRail").ActualWidth) < 0.01,
+                    "100% 满载时显存条、内存条与更新条均与各自底轨宽度严丝合缝零溢出");
+                f.UpdateUpgrade(new UpdateStatus { InstalledVersion = "0.11.0", Phase = UpdatePhase.Idle });
+
                 // 验证含 RAM 行时切换恢复确认不改变窗口总高（反例 C-5）
                 SetDrawerNoneForCheck(f, win);
                 var lowWithRam = new View(Mode.Paused, ActionKind.Resume, new Snapshot {
