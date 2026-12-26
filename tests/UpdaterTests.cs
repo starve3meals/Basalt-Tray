@@ -861,8 +861,11 @@ namespace BasaltTray
                 Check(f.Part<Grid>("RamRow").IsVisible &&
                     f.Part<TextBlock>("RamUsed").Text == "37.5" &&
                     f.Part<TextBlock>("RamCapacity").Text == "/ 63.4 GiB" &&
+                    f.Part<Border>("Meter").Width > 260 &&
+                    f.Part<Border>("RamMeter").Width > 170 && f.Part<Border>("RamMeter").Width < 185 &&
+                    f.Part<TextBlock>("Used").FontSize == f.Part<TextBlock>("RamUsed").FontSize &&
                     f.Part<TextBlock>("ServiceCaption").Text == "配置已改 · 需重启",
-                    "主卡片同屏展示系统内存且服务管理行提示配置变更需重启");
+                    "主卡片以统一字号和独立双进度条同屏展示显存与系统内存，服务管理行提示配置变更需重启");
                 Click(f.Part<Button>("ServiceMenu"));
                 Check(f.Part<TextBlock>("ServiceHint").IsVisible &&
                     f.Part<TextBlock>("ServiceHint").Text.Contains("DeepSeek-R1-NVFP4.basalt"),

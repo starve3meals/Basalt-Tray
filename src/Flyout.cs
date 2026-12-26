@@ -292,6 +292,8 @@ namespace BasaltTray
             SetColor("Amber", "#EDB164", "#B26A12");
             SetColor("Switch", "#229380", "#097766");
             SetColor("Meter", "#70D6C1", "#128371");
+            SetColor("RamMeter", "#6CA9D4", "#3B7A9E");
+            SetColor("QuestionBg", "#1A252F", "#E8EFF4");
             SetColor("Focus", "#95D9FF", "#086CA8");
             SetColor("Blue", "#80B3FA", "#3171AE");
             SetColor("CardInk", "#F1F7FA", "#152D36");
@@ -537,7 +539,7 @@ namespace BasaltTray
             bool showProgress = upgrade.Phase == UpdatePhase.Preparing || transitioning;
             Part<Grid>("UpdateProgressRail").Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
             int pct = transitioning ? 100 : Math.Max(0, Math.Min(100, upgrade.Percent));
-            Part<Border>("UpdateProgressBar").Width = 302.0 * (pct / 100.0);
+            Part<Border>("UpdateProgressBar").Width = 300.0 * (pct / 100.0);
 
             string primaryText = "检查更新";
             bool primaryEnabled = !work && !asking && !transitioning;
@@ -1018,17 +1020,19 @@ namespace BasaltTray
             ShowAction(v,action);
             DisplayModels(v,work);
             RenderMaintenance(work);
+            const double BarFullWidth = 298.0;
             Part<TextBlock>("Used").Text = d.HasMemory ? GiB(d.Used) : "—";
             Part<TextBlock>("Capacity").Text = d.HasMemory ? "/ " + GiB(d.Total) + " GiB" : "";
-            Part<Border>("Meter").Width = d.HasMemory ? 296 * (d.Used / d.Total) : 0;
+            double vramRatio = d.HasMemory ? Math.Max(0.0, Math.Min(1.0, d.Used / d.Total)) : 0.0;
+            Part<Border>("Meter").Width = BarFullWidth * vramRatio;
             Part<TextBlock>("Temp").Text = Math.Round(d.Temperature) + " °C";
             Part<StackPanel>("Heat").Visibility = d.Temperature > 0 ? Visibility.Visible : Visibility.Collapsed;
-            Part<Grid>("RamRow").Visibility = d.HasRam ? Visibility.Visible : Visibility.Collapsed;
-            if (d.HasRam)
-            {
-                Part<TextBlock>("RamUsed").Text = d.RamUsedGiB.ToString("0.0", CultureInfo.InvariantCulture);
-                Part<TextBlock>("RamCapacity").Text = "/ " + d.RamTotalGiB.ToString("0.0", CultureInfo.InvariantCulture) + " GiB";
-            }
+
+            Part<TextBlock>("RamUsed").Text = d.HasRam ? d.RamUsedGiB.ToString("0.0", CultureInfo.InvariantCulture) : "—";
+            Part<TextBlock>("RamCapacity").Text = d.HasRam
+                ? "/ " + d.RamTotalGiB.ToString("0.0", CultureInfo.InvariantCulture) + " GiB" : "";
+            double ramRatio = d.HasRam ? Math.Max(0.0, Math.Min(1.0, d.RamUsedGiB / d.RamTotalGiB)) : 0.0;
+            Part<Border>("RamMeter").Width = BarFullWidth * ramRatio;
             bool keepPaused = action != ActionKind.Resume && action != ActionKind.Stop &&
                 action != ActionKind.Restart && (v.Mode == Mode.Paused || v.Mode == Mode.Draining);
             string quitLabel = keepPaused ? "保持暂停并退出托盘" : "退出托盘";

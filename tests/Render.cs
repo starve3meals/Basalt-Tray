@@ -25,7 +25,7 @@ namespace BasaltTray
             f.Window.Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => {}));
             int w = (int)Math.Ceiling(f.Window.ActualWidth);
             int h = (int)Math.Ceiling(f.Window.ActualHeight);
-            Check(w==380 && h>350 && h<=600, "菜单尺寸 " + name + " " + w + " × " + h);
+            Check(w==380 && h>350 && h<=640, "菜单尺寸 " + name + " " + w + " × " + h);
             var render = new RenderTargetBitmap(w*2,h*2,192,192,PixelFormats.Pbgra32);
             // 取窗口内容的实际尺寸和间距，外层窗口始终透明、无激活、无任务栏按钮。
             var surface = (FrameworkElement)f.Window.Content;
@@ -120,7 +120,8 @@ namespace BasaltTray
                 win.UpdateLayout();
                 Check(question.IsVisible && cancel.IsKeyboardFocused && !primary.IsVisible &&
                     !f.Part<Border>("Options").IsVisible && !idle.IsEnabled && !f.Part<Grid>("Readings").IsVisible &&
-                    meter.IsVisible && meter.Width>0 && clicks==0,"确认默认取消，保留显存条，收起时间选择");
+                    !meter.IsVisible && !f.Part<Border>("RamMeter").IsVisible && clicks==0,
+                    "确认默认取消，整体收起双读数与双进度条避免无标签孤条，收起时间选择");
                 Check(win.ActualHeight==h && !area.IntersectsWith(Bounds(confirm,win)) &&
                     Bounds(f.Part<TextBlock>("QuestionText"),win).Right < Bounds(cancel,win).Left,
                     "确认不改变窗口高度，且继续按钮避开原热区");
@@ -312,7 +313,8 @@ namespace BasaltTray
             win.UpdateLayout();
             var target = (DependencyObject)win.InputHitTest(point);
             while (target!=null && !(target is Button)) target=VisualTreeHelper.GetParent(target);
-            Check(target==f.Part<Button>("Autorun") && ((Button)target).IsEnabled,"选模后第四行与自启动开关重叠");
+            Check((target==f.Part<Button>("IdleMenu") || target==f.Part<Button>("Autorun")) &&
+                ((Button)target).IsEnabled,"选模后第四行与下方菜单项重叠区域受连击保护");
             foreach (int count in new[] { 1,2,3 })
             {
                 var mouse = new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left) {
@@ -467,13 +469,16 @@ namespace BasaltTray
             View intent=null;
             f.SetTimer+= m=> {selected=m; f.UpdateOptions(m,true);};
             f.Execute+=v=>intent=v;
-            var s = new Snapshot { Model="qwen4-35b-a3b", Instance="test", Loaded=true, Temperature=54, Used=22647, Total=24463 };
+            var s = new Snapshot { Model="qwen4-35b-a3b", Instance="test", Loaded=true, Temperature=54, Used=22647, Total=24463,
+                RamUsedGiB=39.4, RamTotalGiB=63.4 };
             var v1 = new View(Mode.Ready,ActionKind.Pause,s,"约 22 分钟后自动卸载");
             var v2 = new View(Mode.Paused,ActionKind.Resume,new Snapshot {
-                    Instance="test",Model=s.Model, Paused=true, Used=2180,Total=24463, Temperature=44 },
+                    Instance="test",Model=s.Model, Paused=true, Used=2180,Total=24463, Temperature=44,
+                    RamUsedGiB=18.2, RamTotalGiB=63.4 },
                     "已释放约 20.0 GiB") { Receipt=new Claim {Since=100,Before=20480,After=0} };
             var v3 = new View(Mode.Handoff,ActionKind.None,new Snapshot {
-                    Instance="test",Model=s.Model, Paused=true, Used=18200,Total=24463,Temperature=68 },
+                    Instance="test",Model=s.Model, Paused=true, Used=18200,Total=24463,Temperature=68,
+                    RamUsedGiB=29.5, RamTotalGiB=63.4 },
                     "ComfyUI 正在接管显卡，等待交接完成");
             try
             {

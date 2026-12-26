@@ -12,7 +12,7 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="MinHeight" Value="40"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Padding" Value="9,4"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
@@ -56,7 +56,7 @@
       <Setter Property="Height" Value="16"/>
     </Style>
     <Style x:Key="Row" TargetType="TextBlock">
-      <Setter Property="Margin" Value="29,0,0,0"/>
+      <Setter Property="Margin" Value="28,0,0,0"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
   </Window.Resources>
@@ -85,83 +85,93 @@
           <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" FontSize="12"/>
         </StackPanel>
       </Grid>
-      <Grid MinHeight="334">
+      <Grid MinHeight="357">
         <StackPanel x:Name="Home">
-          <Border x:Name="Card" Height="125" Margin="0,0,0,9" CornerRadius="12" Padding="15,12" BorderBrush="{DynamicResource CardEdge}" BorderThickness="1">
+          <Border x:Name="Card" Height="148" Margin="0,0,0,9" CornerRadius="12" Padding="15,12" BorderBrush="{DynamicResource CardEdge}" BorderThickness="1">
             <Grid>
-              <Grid>
-                <Grid.RowDefinitions><RowDefinition Height="49"/><RowDefinition Height="*"/><RowDefinition Height="9"/></Grid.RowDefinitions>
-                <Grid>
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center" Margin="0,0,7,0">
-                    <Button x:Name="ModelMenu" MinHeight="29" Padding="0" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Left"
-                            VerticalAlignment="Center" HorizontalAlignment="Left" ToolTipService.ShowOnDisabled="True">
-                      <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                          <Grid>
-                            <Border x:Name="Box" CornerRadius="5" Margin="-4,0" BorderThickness="1.5" BorderBrush="Transparent" Background="Transparent"/>
-                            <ContentPresenter VerticalAlignment="Center"/>
-                          </Grid>
-                          <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#188DABB5"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Focus}"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Background" Value="Transparent"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-                          </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                      </Button.Template>
-                      <DockPanel Height="29" LastChildFill="True">
-                        <Path x:Name="ModelArrow" DockPanel.Dock="Right" Data="M1,1 L6,6 L1,11" Width="7" Height="11" Stroke="{DynamicResource CardMuted}" StrokeThickness="1.6" Margin="9,2,3,0"/>
-                        <TextBlock x:Name="ModelMenuLabel" DockPanel.Dock="Right" Margin="8,1,0,0" FontSize="12"
-                                   VerticalAlignment="Center" Foreground="{DynamicResource Link}" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="Model" FontSize="16.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}"/>
-                      </DockPanel>
-                    </Button>
-                    <TextBlock x:Name="Hint" Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}" TextTrimming="CharacterEllipsis"/>
-                  </StackPanel>
-                  <Button x:Name="Primary" AutomationProperties.AutomationId="ToggleSharing" Grid.Column="1" Style="{StaticResource Action}" Padding="10,0" Background="{DynamicResource Mint}"
-                          Foreground="{DynamicResource OnMint}" VerticalAlignment="Center" Height="32" MinWidth="72">
-                    <StackPanel Orientation="Horizontal">
-                      <Path x:Name="ActionIcon" Fill="{Binding Foreground,ElementName=Primary}" Stroke="{x:Null}" Width="10" Height="11" Margin="0,0,7,0"/>
-                      <TextBlock x:Name="PrimaryText" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </StackPanel>
+              <Grid.RowDefinitions><RowDefinition Height="50"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                  <Button x:Name="ModelMenu" MinHeight="29" Padding="0" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Left"
+                          VerticalAlignment="Center" HorizontalAlignment="Left" ToolTipService.ShowOnDisabled="True">
+                    <Button.Template>
+                      <ControlTemplate TargetType="Button">
+                        <Grid>
+                          <Border x:Name="Box" CornerRadius="5" Margin="-4,0" BorderThickness="1.5" BorderBrush="Transparent" Background="Transparent"/>
+                          <ContentPresenter VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#188DABB5"/></Trigger>
+                          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Focus}"/></Trigger>
+                          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Background" Value="Transparent"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Button.Template>
+                    <DockPanel Height="29" LastChildFill="True">
+                      <Path x:Name="ModelArrow" DockPanel.Dock="Right" Data="M1,1 L6,6 L1,11" Width="7" Height="11" Stroke="{DynamicResource CardMuted}" StrokeThickness="1.6" Margin="9,2,3,0"/>
+                      <TextBlock x:Name="ModelMenuLabel" DockPanel.Dock="Right" Margin="8,1,0,0" FontSize="12"
+                                 VerticalAlignment="Center" Foreground="{DynamicResource Link}" FontWeight="SemiBold"/>
+                      <TextBlock x:Name="Model" FontSize="16.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}"/>
+                    </DockPanel>
                   </Button>
-                </Grid>
-                <Grid x:Name="Readings" Grid.Row="1" VerticalAlignment="Bottom">
-                  <StackPanel>
-                    <Grid>
-                      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="整卡显存" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                        <TextBlock x:Name="Used" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="Capacity" Margin="4,0,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center"/>
-                      </StackPanel>
-                      <StackPanel x:Name="Heat" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Path Stroke="{DynamicResource CardMuted}" Width="10" Height="13" StrokeThickness="1.25" Data="M3,9 L3,2 A2,2 0 1 1 7,2 L7,9 A4,4 0 1 1 3,9 M5,6 L5,12"/>
-                        <TextBlock x:Name="Temp" Foreground="{DynamicResource CardMuted}" FontSize="12" Margin="5,0,0,0"/>
-                      </StackPanel>
-                    </Grid>
-                    <Grid x:Name="RamRow" Margin="0,2,0,0" Visibility="Collapsed">
-                      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="系统内存" FontSize="11.5" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                        <TextBlock x:Name="RamUsed" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="RamCapacity" Margin="4,0,0,0" FontSize="11.5" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center"/>
-                      </StackPanel>
-                    </Grid>
+                  <TextBlock x:Name="Hint" Margin="0,3,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button x:Name="Primary" AutomationProperties.AutomationId="ToggleSharing" Grid.Column="1" Style="{StaticResource Action}" Padding="10,0" Background="{DynamicResource Mint}"
+                        Foreground="{DynamicResource OnMint}" VerticalAlignment="Center" Height="32" MinWidth="72">
+                  <StackPanel Orientation="Horizontal">
+                    <Path x:Name="ActionIcon" Fill="{Binding Foreground,ElementName=Primary}" Stroke="{x:Null}" Width="10" Height="11" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="PrimaryText" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  </StackPanel>
+                </Button>
+              </Grid>
+              <Grid x:Name="Readings" Grid.Row="1" VerticalAlignment="Bottom">
+                <StackPanel>
+                  <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock Text="整卡显存" Width="58" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="Used" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}"
+                                 Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="Capacity" Margin="4,0,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}"
+                                 Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel x:Name="Heat" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                      <Path Stroke="{DynamicResource CardMuted}" Width="10" Height="13" StrokeThickness="1.25" Data="M3,9 L3,2 A2,2 0 1 1 7,2 L7,9 A4,4 0 1 1 3,9 M5,6 L5,12"/>
+                      <TextBlock x:Name="Temp" Foreground="{DynamicResource CardMuted}" FontSize="12" Margin="5,0,0,0"
+                                 Typography.NumeralAlignment="Tabular"/>
+                    </StackPanel>
+                  </Grid>
+                  <Grid x:Name="Bar" Height="4" Margin="0,5,0,0">
+                    <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
+                    <Border x:Name="Meter" Width="0" HorizontalAlignment="Left" Background="{DynamicResource Meter}" CornerRadius="2"/>
+                  </Grid>
+                  <Grid x:Name="RamRow" Margin="0,9,0,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock Text="系统内存" Width="58" FontSize="12" Foreground="{DynamicResource CardMuted}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="RamUsed" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource CardInk}"
+                                 Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="RamCapacity" Margin="4,0,0,0" FontSize="12" Foreground="{DynamicResource CardMuted}"
+                                 Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </Grid>
+                  <Grid x:Name="RamBar" Height="4" Margin="0,5,0,0">
+                    <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
+                    <Border x:Name="RamMeter" Width="0" HorizontalAlignment="Left" Background="{DynamicResource RamMeter}" CornerRadius="2"/>
+                  </Grid>
+                </StackPanel>
+              </Grid>
+              <Grid x:Name="Question" Grid.Row="1" Height="46" VerticalAlignment="Bottom" Visibility="Collapsed">
+                <Border CornerRadius="9" Background="{DynamicResource QuestionBg}" BorderBrush="{DynamicResource SoftBorder}" BorderThickness="1"/>
+                <Grid Margin="11,0,8,0">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Path Data="M9,1 A8,8 0 1 0 9.01,1 M9,5 L9,10 M9,13 L9,13.2" Width="14" Height="14" StrokeThickness="1.4" Margin="0,1,6,0" Stroke="{DynamicResource Caution}"/>
+                    <TextBlock x:Name="QuestionText" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Caution}" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="CancelResume" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}" Foreground="{DynamicResource CardInk}" Style="{StaticResource Action}" Margin="0,0,6,0" Padding="8,0" MinWidth="56" MinHeight="30" FontWeight="Normal">取消</Button>
+                    <Button x:Name="ConfirmResume" Style="{StaticResource Action}" Foreground="{DynamicResource CardInk}" Background="Transparent" BorderBrush="{DynamicResource SoftBorder}" Padding="9,0" MinHeight="30" MinWidth="76">仍要恢复</Button>
                   </StackPanel>
                 </Grid>
-                <Grid x:Name="Bar" Grid.Row="2" VerticalAlignment="Bottom" Height="4">
-                  <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
-                  <Border x:Name="Meter" Width="0" HorizontalAlignment="Left" Background="{DynamicResource Meter}" CornerRadius="2"/>
-                </Grid>
-              </Grid>
-              <Grid x:Name="Question" Height="32" VerticalAlignment="Bottom" Margin="0,0,0,10" Visibility="Collapsed">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                  <Path Data="M9,1 A8,8 0 1 0 9.01,1 M9,5 L9,10 M9,13 L9,13.2" Width="14" Height="14" StrokeThickness="1.4" Margin="0,1,6,0" Stroke="{DynamicResource Caution}"/>
-                  <TextBlock x:Name="QuestionText" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Caution}"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <Button x:Name="CancelResume" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}" Foreground="{DynamicResource CardInk}" Style="{StaticResource Action}" Margin="0,0,6,0" Padding="7,0" MinWidth="56" MinHeight="30" FontWeight="Normal">取消</Button>
-                  <Button x:Name="ConfirmResume" Style="{StaticResource Action}" Foreground="{DynamicResource CardInk}" Background="Transparent" BorderBrush="{DynamicResource SoftBorder}" Padding="9,0" MinHeight="30" MinWidth="76">仍要恢复</Button>
-                </StackPanel>
               </Grid>
             </Grid>
           </Border>
@@ -170,28 +180,29 @@
               <Path Data="M3,2 H17 Q19,2 19,4 V16 Q19,18 17,18 H3 Q1,18 1,16 V4 Q1,2 3,2 Z M1,7 H19 M5,4.6 H5.2 M8,4.6 H8.2"/>
               <TextBlock Style="{StaticResource Row}" Text="打开 Basalt 管理页面"/>
               <Path Width="11" Height="11" HorizontalAlignment="Right"
-                    Margin="0,0,3,0" Data="M1,13 L13,1 M2,1 H13 V12"/>
+                    Margin="0,0,2,0" Data="M1,13 L13,1 M2,1 H13 V12"/>
             </Grid>
           </Button>
           <Button x:Name="IdleMenu" AutomationProperties.Name="空闲自动卸载">
             <Grid>
               <Path Data="M10,1 A9,9 0 1 0 10.01,1 Z M10,5 V10 L13.5,12"/>
               <TextBlock Style="{StaticResource Row}" Text="空闲自动卸载"/>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <TextBlock x:Name="Interval" FontSize="12.5" Foreground="{DynamicResource Muted}"/>
-                <Path x:Name="Chevron" Width="11" Height="11" Margin="10,0,3,0"
-                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock x:Name="Interval" FontSize="12.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+                <Path x:Name="Chevron" Width="11" Height="11" Margin="9,0,2,0"
+                      Data="M2.5,4.5 L7,9 L11.5,4.5" RenderTransformOrigin="0.5,0.5"/>
               </StackPanel>
             </Grid>
           </Button>
-          <Border x:Name="Options" Margin="4,1,4,5" Padding="4" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+          <Border x:Name="Options" Margin="3,2,3,6" Padding="5" Background="{DynamicResource Inset}"
+                  BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
             <UniformGrid x:Name="Times" Rows="1" Columns="5"/>
           </Border>
           <Button x:Name="Autorun" AutomationProperties.Name="登录时自动启动">
             <Grid>
               <Path Data="M11,1 L2,12 H9 L8,20 L18,8 H11 Z"/>
               <TextBlock Style="{StaticResource Row}" Text="登录时自动启动"/>
-              <Border x:Name="Track" HorizontalAlignment="Right" Width="32" Height="18" CornerRadius="10" Padding="3">
+              <Border x:Name="Track" HorizontalAlignment="Right" Width="32" Height="18" CornerRadius="9" Padding="3" Margin="0,0,2,0">
                 <Ellipse x:Name="Knob" Fill="White" Width="12" Height="12"/>
               </Border>
             </Grid>
@@ -200,17 +211,18 @@
             <Grid>
               <Path Data="M3,10 A7,7 0 0 1 15.2,5.3 M16,2 V6 H12 M17,10 A7,7 0 0 1 4.8,14.7 M4,18 V14 H8"/>
               <TextBlock Style="{StaticResource Row}" Text="Basalt 服务管理"/>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <TextBlock x:Name="ServiceCaption" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="重启 / 停止"/>
-                <Path x:Name="ServiceChevron" Width="11" Height="11" Margin="10,0,3,0"
-                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock x:Name="ServiceCaption" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="重启 / 停止" VerticalAlignment="Center"/>
+                <Path x:Name="ServiceChevron" Width="11" Height="11" Margin="9,0,2,0"
+                      Data="M2.5,4.5 L7,9 L11.5,4.5" RenderTransformOrigin="0.5,0.5"/>
               </StackPanel>
             </Grid>
           </Button>
-          <Border x:Name="ServiceBox" Margin="4,1,4,5" Padding="6,5" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+          <Border x:Name="ServiceBox" Margin="3,2,3,6" Padding="7,6" Background="{DynamicResource Inset}"
+                  BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
             <StackPanel>
               <TextBlock x:Name="ServiceHint" FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
-                         Margin="4,2,4,5" Visibility="Collapsed"/>
+                         Margin="4,1,4,6" Visibility="Collapsed"/>
               <UniformGrid Rows="1" Columns="2">
                 <Button x:Name="RestartService" Style="{StaticResource Action}" MinHeight="31" Margin="2,1" FontSize="12"
                         Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}"
@@ -225,34 +237,35 @@
             <Grid>
               <Path Data="M10,2 V13 M5.5,8.8 L10,13.3 L14.5,8.8 M3,17 H17"/>
               <TextBlock Style="{StaticResource Row}" Text="Basalt 版本更新"/>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <TextBlock x:Name="EngineVersionText" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="检查更新"/>
-                <Path x:Name="UpdateChevron" Width="11" Height="11" Margin="10,0,3,0"
-                      Data="M2,4 L7,9 L12,4" RenderTransformOrigin="0.5,0.5"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock x:Name="EngineVersionText" FontSize="12.5" Foreground="{DynamicResource Muted}" Text="检查更新" VerticalAlignment="Center"/>
+                <Path x:Name="UpdateChevron" Width="11" Height="11" Margin="9,0,2,0"
+                      Data="M2.5,4.5 L7,9 L11.5,4.5" RenderTransformOrigin="0.5,0.5"/>
               </StackPanel>
             </Grid>
           </Button>
-          <Border x:Name="UpdateBox" Margin="4,1,4,5" Padding="10,8" Background="{DynamicResource Inset}" CornerRadius="10" Visibility="Collapsed">
+          <Border x:Name="UpdateBox" Margin="3,2,3,6" Padding="11,9" Background="{DynamicResource Inset}"
+                  BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
             <StackPanel>
-              <TextBlock x:Name="UpdateSummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
-              <Grid x:Name="UpdateProgressRail" Height="4" Margin="0,0,0,7" Visibility="Collapsed">
+              <TextBlock x:Name="UpdateSummary" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
+              <Grid x:Name="UpdateProgressRail" Height="4" Margin="0,0,0,8" Visibility="Collapsed">
                 <Border Background="{DynamicResource Rail}" CornerRadius="2"/>
                 <Border x:Name="UpdateProgressBar" Width="0" HorizontalAlignment="Left" Background="{DynamicResource Meter}" CornerRadius="2"/>
               </Grid>
               <DockPanel LastChildFill="False">
-                <Button x:Name="UpdatePrimary" Style="{StaticResource Action}" MinHeight="30" Padding="11,0" FontSize="12"
+                <Button x:Name="UpdatePrimary" Style="{StaticResource Action}" MinHeight="31" Padding="11,0" FontSize="12"
                         Background="{DynamicResource Mint}" Foreground="{DynamicResource OnMint}">检查更新</Button>
-                <Button x:Name="UpdateSecondary" Style="{StaticResource Action}" MinHeight="30" Padding="10,0" FontSize="12"
+                <Button x:Name="UpdateSecondary" Style="{StaticResource Action}" MinHeight="31" Padding="10,0" FontSize="12"
                         Margin="6,0,0,0" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}"
                         FontWeight="Normal">本地归档…</Button>
-                <Button x:Name="UpdateRollback" DockPanel.Dock="Right" Style="{StaticResource Action}" MinHeight="30"
+                <Button x:Name="UpdateRollback" DockPanel.Dock="Right" Style="{StaticResource Action}" MinHeight="31"
                         Padding="9,0" FontSize="12" Background="Transparent" BorderBrush="{DynamicResource SoftBorder}"
                         FontWeight="Normal" Visibility="Collapsed">回滚</Button>
               </DockPanel>
             </StackPanel>
           </Border>
         </StackPanel>
-        <Grid x:Name="ModelOptions" Height="334" Visibility="Collapsed" Margin="1,0,1,0">
+        <Grid x:Name="ModelOptions" Height="357" Visibility="Collapsed" Margin="1,0,1,0">
           <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid Margin="0,0,5,4">
             <Button x:Name="BackToHome" Style="{StaticResource Action}" Padding="7,0" Background="Transparent" HorizontalAlignment="Left" AutomationProperties.Name="返回模型概览">
@@ -296,10 +309,10 @@
               Background="{DynamicResource NoticeColor}">
         <TextBlock x:Name="Notice" FontSize="12" Foreground="{DynamicResource NoticeText}" TextWrapping="Wrap"/>
       </Border>
-      <Border Background="{DynamicResource Divider}" Height="1" Margin="8,7,8,5"/>
-      <Grid Margin="9,0,0,0">
-        <TextBlock x:Name="FooterVersion" Text="Basalt Tray   1.3.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11"/>
-        <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="31" Foreground="{DynamicResource Muted}">
+      <Border Background="{DynamicResource Divider}" Height="1" Margin="6,8,6,5"/>
+      <Grid Margin="9,0,2,0">
+        <TextBlock x:Name="FooterVersion" Text="Basalt Tray · v1.3.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11.5"/>
+        <Button x:Name="Quit" HorizontalAlignment="Right" MinHeight="31" Padding="8,4" Foreground="{DynamicResource Muted}">
           <StackPanel Orientation="Horizontal">
             <Path Width="13" Height="13"
                   Data="M8,2 V0 H1 V16 H8 V14 M5,8 H16 M12,4 L16,8 L12,12"/>
