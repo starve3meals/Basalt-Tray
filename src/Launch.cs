@@ -140,7 +140,8 @@ namespace BasaltTray
                 if (ResumeThread(child.Thread) == UInt32.MaxValue) throw new Win32Exception();
                 uint wait = WaitForSingleObject(child.Process, (uint)Math.Max(1, timeoutMs));
                 if (wait == UInt32.MaxValue) throw new Win32Exception();
-                if (wait == WaitTimeout) throw new TimeoutException("外部工具执行超时");
+                if (wait == WaitTimeout)
+                    throw new TimeoutException(I18n.T("外部工具执行超时", "External tool execution timed out"));
                 uint code;
                 if (!GetExitCodeProcess(child.Process, out code)) throw new Win32Exception();
                 finished = true;

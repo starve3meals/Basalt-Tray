@@ -55,7 +55,8 @@ namespace BasaltTray
                     VisionWarning=Data.VisionWarning,Started=Data.Started,Models=Data.Models,
                     Loaded=Data.Loaded,Busy=Data.Busy,Loading=Data.Loading,Starting=Data.Starting,InFlight=Data.InFlight,
                     Held=Data.Held,Paused=Data.Paused,Last=Data.Last,Requests=Data.Requests,
-                    Used=Data.Used,Total=Data.Total,Temperature=Data.Temperature};
+                    Used=Data.Used,Total=Data.Total,Temperature=Data.Temperature,
+                    RamUsedGiB=Data.RamUsedGiB,RamTotalGiB=Data.RamTotalGiB};
             }
             public long? Dedicated(Snapshot s)
             {

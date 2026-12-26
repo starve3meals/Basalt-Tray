@@ -334,6 +334,7 @@ namespace BasaltTray
             {
                 Directory.CreateDirectory(Drive);
                 System.Windows.Media.RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
+                I18n.SetCurrent(UiLanguage.ZhCn);
                 StartupTimeout();
                 Scenarios();
                 Protocol();
@@ -342,6 +343,7 @@ namespace BasaltTray
                 UpdaterScenarios();
                 TraySelfUpdateSuite();
                 Render();
+                I18nSuite();
                 Console.WriteLine("PASS {0} · {1}",count,Path.Combine(Dir,"previews"));
                 return 0;
             }

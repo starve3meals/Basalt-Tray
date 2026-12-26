@@ -129,7 +129,7 @@ namespace BasaltTray
         internal static string CurrentAssemblyDisplayVersion()
         {
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
-            if (v == null) return "1.4.0";
+            if (v == null) return "1.5.0";
             return v.Major.ToString(CultureInfo.InvariantCulture) + "." +
                 v.Minor.ToString(CultureInfo.InvariantCulture) + "." +
                 Math.Max(0, v.Build).ToString(CultureInfo.InvariantCulture);
@@ -138,7 +138,7 @@ namespace BasaltTray
         internal static string NormalizeThreePartVersion(string raw)
         {
             int[] parts;
-            if (!ReleaseInstaller.TryParseVersion(raw, out parts)) return "1.4.0";
+            if (!ReleaseInstaller.TryParseVersion(raw, out parts)) return "1.5.0";
             int major = parts.Length > 0 ? parts[0] : 0;
             int minor = parts.Length > 1 ? parts[1] : 0;
             int patch = parts.Length > 2 ? parts[2] : 0;
@@ -223,31 +223,32 @@ namespace BasaltTray
         internal static TrayReleaseAsset ParseManifest(byte[] manifestBytes)
         {
             if (manifestBytes == null || manifestBytes.Length == 0 || manifestBytes.Length > 65536)
-                throw new InvalidDataException("托盘发布清单为空或体积异常");
+                throw new InvalidDataException(I18n.T("托盘发布清单为空或体积异常", "Tray release manifest is empty or oversized"));
             string text = new UTF8Encoding(false, true).GetString(manifestBytes);
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
             if (root == null || !Equals(root.ContainsKey("schema") ? root["schema"] : null, 1))
-                throw new InvalidDataException("不支持的托盘发布清单格式");
+                throw new InvalidDataException(I18n.T("不支持的托盘发布清单格式", "Unsupported tray release manifest schema"));
             string product = root.ContainsKey("product") ? root["product"] as string : null;
             if (!String.Equals(product, "BasaltTray", StringComparison.Ordinal))
-                throw new InvalidDataException("发布清单产品标识不匹配");
+                throw new InvalidDataException(I18n.T("发布清单产品标识不匹配", "Manifest product identifier mismatch"));
 
             string version = root.ContainsKey("version") ? root["version"] as string : null;
             string tag = root.ContainsKey("tag") ? root["tag"] as string : null;
             int[] parsed;
             if (!ReleaseInstaller.TryParseVersion(version, out parsed) || String.IsNullOrWhiteSpace(tag) ||
                 !String.Equals(tag, "v" + version, StringComparison.Ordinal))
-                throw new InvalidDataException("托盘发布清单版本号与标签不一致");
+                throw new InvalidDataException(I18n.T("托盘发布清单版本号与标签不一致", "Tray manifest version and tag mismatch"));
 
             var asset = root.ContainsKey("asset") ? root["asset"] as Dictionary<string, object> : null;
-            if (asset == null) throw new InvalidDataException("托盘发布清单缺少归档信息");
+            if (asset == null)
+                throw new InvalidDataException(I18n.T("托盘发布清单缺少归档信息", "Tray manifest missing asset block"));
             string name = asset.ContainsKey("name") ? asset["name"] as string : null;
             string sha = asset.ContainsKey("sha256") ? asset["sha256"] as string : null;
             long size = asset.ContainsKey("size") && asset["size"] != null && !(asset["size"] is bool)
                 ? Convert.ToInt64(asset["size"], CultureInfo.InvariantCulture) : -1;
             if (!IsSafeArchiveName(name) || size <= 0 || size > MaxTrayArchiveBytes || !IsHex64(sha))
-                throw new InvalidDataException("托盘归档元数据无效");
+                throw new InvalidDataException(I18n.T("托盘归档元数据无效", "Invalid tray archive metadata"));
 
             return new TrayReleaseAsset {
                 Version = version,
@@ -293,7 +294,8 @@ namespace BasaltTray
                         }
                         sha.TransformFinalBlock(buffer, 0, 0);
                         if (!String.Equals(ToLowerHex(sha.Hash), expectedSha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("托盘更新包 SHA-256 与官方清单不一致");
+                            throw new InvalidDataException(I18n.T("托盘更新包 SHA-256 与官方清单不一致",
+                                "Tray archive SHA-256 does not match official manifest"));
                     }
                     stream.Position = 0;
                 }
@@ -301,7 +303,7 @@ namespace BasaltTray
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, true))
                 {
                     if (archive.Entries.Count == 0 || archive.Entries.Count > MaxTrayZipEntries)
-                        throw new InvalidDataException("托盘归档条目数异常");
+                        throw new InvalidDataException(I18n.T("托盘归档条目数异常", "Unexpected entry count in tray archive"));
 
                     var fileEntries = new List<ZipArchiveEntry>();
                     string commonRoot = null;
@@ -325,7 +327,8 @@ namespace BasaltTray
                             else if (!String.Equals(commonRoot, head, StringComparison.Ordinal)) hasSingleRoot = false;
                         }
                     }
-                    if (fileEntries.Count == 0) throw new InvalidDataException("托盘归档无有效文件");
+                    if (fileEntries.Count == 0)
+                        throw new InvalidDataException(I18n.T("托盘归档无有效文件", "Tray archive contains no valid files"));
 
                     long totalBytes = 0;
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -334,11 +337,11 @@ namespace BasaltTray
                         cancel.ThrowIfCancellationRequested();
                         string norm = entry.FullName.Replace('\\', '/');
                         if (norm.StartsWith("/", StringComparison.Ordinal) || norm.Contains("..") || norm.Contains(":"))
-                            throw new InvalidDataException("托盘归档包含非法路径");
+                            throw new InvalidDataException(I18n.T("托盘归档包含非法路径", "Tray archive contains unsafe path"));
                         if (hasSingleRoot && commonRoot != null)
                             norm = norm.Substring(commonRoot.Length + 1);
                         if (!seen.Add(norm))
-                            throw new InvalidDataException("托盘归档存在重复条目: " + norm);
+                            throw new InvalidDataException(I18n.T("托盘归档存在重复条目: ", "Duplicate file in tray archive: ") + norm);
 
                         bool isExe = String.Equals(norm, "BasaltTray.exe", StringComparison.OrdinalIgnoreCase);
                         bool isCfg = String.Equals(norm, "BasaltTray.exe.config", StringComparison.OrdinalIgnoreCase);
@@ -347,12 +350,12 @@ namespace BasaltTray
                                      String.Equals(norm, "README.en.md", StringComparison.OrdinalIgnoreCase) ||
                                      String.Equals(norm, "LICENSE", StringComparison.OrdinalIgnoreCase);
                         if (!isExe && !isCfg && !isPlugin && !isDoc)
-                            throw new InvalidDataException("托盘归档包含未授权文件: " + norm);
+                            throw new InvalidDataException(I18n.T("托盘归档包含未授权文件: ", "Unauthorized file in tray archive: ") + norm);
                         if (isDoc) continue;
 
                         string dest = Path.GetFullPath(Path.Combine(stagingDir, norm.Replace('/', '\\')));
                         if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("托盘归档解包路径越界");
+                            throw new InvalidDataException(I18n.T("托盘归档解包路径越界", "Tray archive extraction path out of bounds"));
                         Directory.CreateDirectory(Path.GetDirectoryName(dest));
                         ReleaseInstaller.RejectReparsePoints(stagingDir, dest);
 
@@ -369,12 +372,12 @@ namespace BasaltTray
                                 written += n;
                                 totalBytes += n;
                                 if (totalBytes > MaxTrayArchiveBytes)
-                                    throw new InvalidDataException("托盘归档解压体积超限");
+                                    throw new InvalidDataException(I18n.T("托盘归档解压体积超限", "Tray archive unpacked size limit exceeded"));
                                 sha.TransformBlock(buffer, 0, n, null, 0);
                                 output.Write(buffer, 0, n);
                             }
                             if (entry.Length >= 0 && written != entry.Length)
-                                throw new InvalidDataException("托盘归档条目长度不一致");
+                                throw new InvalidDataException(I18n.T("托盘归档条目长度不一致", "Tray archive entry length mismatch"));
                             sha.TransformFinalBlock(buffer, 0, 0);
                             output.Flush(true);
                             if (isExe)
@@ -390,19 +393,20 @@ namespace BasaltTray
             }
 
             if (String.IsNullOrEmpty(bundle.ExePath) || !File.Exists(bundle.ExePath))
-                throw new InvalidDataException("托盘更新包缺少 BasaltTray.exe");
+                throw new InvalidDataException(I18n.T("托盘更新包缺少 BasaltTray.exe", "Tray archive missing BasaltTray.exe"));
 
             if (verifyAssemblyVersion)
             {
                 AssemblyName asm = AssemblyName.GetAssemblyName(bundle.ExePath);
                 if (asm == null || !String.Equals(asm.Name, "BasaltTray", StringComparison.Ordinal) || asm.Version == null)
-                    throw new InvalidDataException("更新包程序集名称校验未通过");
+                    throw new InvalidDataException(I18n.T("更新包程序集名称校验未通过", "Tray assembly identity verification failed"));
                 string actualVer = asm.Version.Major.ToString(CultureInfo.InvariantCulture) + "." +
                     asm.Version.Minor.ToString(CultureInfo.InvariantCulture) + "." +
                     Math.Max(0, asm.Version.Build).ToString(CultureInfo.InvariantCulture);
                 if (ReleaseInstaller.CompareVersions(actualVer, expectedVersion) != 0)
-                    throw new InvalidDataException("更新包内程序集版本（v" + actualVer +
-                        "）与目标版本（v" + expectedVersion + "）不符");
+                    throw new InvalidDataException(I18n.T(
+                        "更新包内程序集版本（v" + actualVer + "）与目标版本（v" + expectedVersion + "）不符",
+                        "Bundled assembly version (v" + actualVer + ") does not match target (v" + expectedVersion + ")"));
             }
             return bundle;
         }
@@ -458,21 +462,24 @@ namespace BasaltTray
             Func<string, string, bool> relaunch)
         {
             if (bundle == null || String.IsNullOrEmpty(bundle.ExePath) || !File.Exists(bundle.ExePath))
-                throw new InvalidOperationException("缺少已验证的托盘更新预备文件");
+                throw new InvalidOperationException(I18n.T("缺少已验证的托盘更新预备文件", "Staged tray update files not found"));
             if (String.IsNullOrWhiteSpace(targetExePath) || !File.Exists(targetExePath))
-                throw new FileNotFoundException("找不到当前托盘可执行文件路径");
+                throw new FileNotFoundException(I18n.T("找不到当前托盘可执行文件路径", "Current tray executable path not found"));
 
             string appDir = Path.GetDirectoryName(Path.GetFullPath(targetExePath));
-            if (String.IsNullOrEmpty(appDir)) throw new InvalidDataException("托盘安装目录无效");
+            if (String.IsNullOrEmpty(appDir))
+                throw new InvalidDataException(I18n.T("托盘安装目录无效", "Invalid tray installation directory"));
             if ((File.GetAttributes(appDir) & FileAttributes.ReparsePoint) != 0 ||
                 (File.GetAttributes(targetExePath) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("拒绝在包含重解析点的目录执行自更新");
+                throw new InvalidDataException(I18n.T("拒绝在包含重解析点的目录执行自更新",
+                    "Refused to self-update inside a reparse-point directory"));
 
             string oldExePath = PickAvailableOldPath(targetExePath);
             string targetCfgPath = targetExePath + ".config";
             string oldCfgPath = null;
             bool movedExe = false;
             bool movedCfg = false;
+            bool createdNewCfg = false;
 
             try
             {
@@ -484,10 +491,15 @@ namespace BasaltTray
                     if (File.Exists(targetCfgPath))
                     {
                         if ((File.GetAttributes(targetCfgPath) & FileAttributes.ReparsePoint) != 0)
-                            throw new InvalidDataException("拒绝替换重解析点配置文件");
+                            throw new InvalidDataException(I18n.T("拒绝替换重解析点配置文件",
+                                "Refused to overwrite reparse-point config file"));
                         oldCfgPath = PickAvailableOldPath(targetCfgPath);
                         File.Move(targetCfgPath, oldCfgPath);
                         movedCfg = true;
+                    }
+                    else
+                    {
+                        createdNewCfg = true;
                     }
                     File.Copy(bundle.ConfigPath, targetCfgPath, true);
                 }
@@ -495,21 +507,25 @@ namespace BasaltTray
                 File.Copy(bundle.ExePath, targetExePath, false);
                 string writtenSha = Minisign.Sha256File(targetExePath);
                 if (!String.Equals(writtenSha, bundle.ExeSha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("托盘新二进制写入后哈希复核不一致");
+                    throw new InvalidDataException(I18n.T("托盘新二进制写入后哈希复核不一致",
+                        "Post-write SHA-256 mismatch on updated tray binary"));
 
                 if (!String.IsNullOrEmpty(bundle.OpenCodePluginPath))
                 {
                     TryUpdateManagedOpenCodePlugin(bundle.OpenCodePluginPath, userPluginPath);
-                    string parentDir = Path.GetDirectoryName(appDir);
-                    if (!String.IsNullOrEmpty(parentDir))
+                    TryUpdateManagedOpenCodePlugin(bundle.OpenCodePluginPath,
+                        Path.Combine(appDir, @"opencode\basalt-tray.js"));
+                    if (String.Equals(Path.GetFileName(appDir), "bin", StringComparison.OrdinalIgnoreCase))
                     {
-                        string repoPlugin = Path.Combine(parentDir, @"opencode\basalt-tray.js");
-                        TryUpdateManagedOpenCodePlugin(bundle.OpenCodePluginPath, repoPlugin);
+                        string parentDir = Path.GetDirectoryName(appDir);
+                        if (!String.IsNullOrEmpty(parentDir))
+                            TryUpdateManagedOpenCodePlugin(bundle.OpenCodePluginPath,
+                                Path.Combine(parentDir, @"opencode\basalt-tray.js"));
                     }
                 }
 
                 if (relaunch == null || !relaunch(targetExePath, "--relaunch"))
-                    throw new IOException("未能启动新版托盘接力进程");
+                    throw new IOException(I18n.T("未能启动新版托盘接力进程", "Failed to launch updated tray process"));
             }
             catch
             {
@@ -529,6 +545,11 @@ namespace BasaltTray
                         if (File.Exists(targetCfgPath)) File.Delete(targetCfgPath);
                         if (File.Exists(oldCfgPath)) File.Move(oldCfgPath, targetCfgPath);
                     }
+                    catch (Exception) { }
+                }
+                else if (createdNewCfg)
+                {
+                    try { if (File.Exists(targetCfgPath)) File.Delete(targetCfgPath); }
                     catch (Exception) { }
                 }
                 throw;
@@ -571,6 +592,62 @@ namespace BasaltTray
             if (handler != null) handler();
         }
 
+        private static string FormatAvailableMessage(string version, long bytes)
+        {
+            string sizeText = bytes >= 1048576
+                ? (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB"
+                : Math.Max(1, (int)Math.Round(bytes / 1024.0)).ToString(CultureInfo.InvariantCulture) + " KB";
+            return I18n.IsEnglish
+                ? "Tray v" + version + " ready · " + sizeText + "\nHot update keeps Basalt online"
+                : "发现托盘新版本 v" + version + " · " + sizeText + "\n热更新全程不中断模型服务";
+        }
+
+        /// <summary>在用户即时切换界面语言后刷新当前自更新状态文案。</summary>
+        internal void Relocalize()
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                switch (status.Phase)
+                {
+                    case TrayUpdatePhase.Checking:
+                        status.Message = I18n.T("正在检查托盘更新…", "Checking for tray updates…");
+                        changed = true;
+                        break;
+                    case TrayUpdatePhase.UpToDate:
+                        status.Message = I18n.T("当前托盘已是最新版本 v", "Basalt Tray is up to date (v") +
+                            currentVersion + (I18n.IsEnglish ? ")" : "");
+                        changed = true;
+                        break;
+                    case TrayUpdatePhase.Available:
+                        if (!String.IsNullOrEmpty(status.TargetVersion) && status.TargetBytes > 0)
+                        {
+                            status.Message = FormatAvailableMessage(status.TargetVersion, status.TargetBytes);
+                            changed = true;
+                        }
+                        break;
+                    case TrayUpdatePhase.Downloading:
+                        status.Message = status.Percent > 0
+                            ? I18n.T("正在下载托盘 v" + status.TargetVersion + " · " + status.Percent + "%",
+                                "Downloading tray v" + status.TargetVersion + " · " + status.Percent + "%")
+                            : I18n.T("正在下载托盘 v" + status.TargetVersion + "…",
+                                "Downloading tray v" + status.TargetVersion + "…");
+                        changed = true;
+                        break;
+                    case TrayUpdatePhase.Applying:
+                        status.Message = I18n.T("正在热替换托盘并无缝重启至 v" + status.TargetVersion + "…",
+                            "Applying hot update and restarting to v" + status.TargetVersion + "…");
+                        changed = true;
+                        break;
+                }
+            }
+            if (changed)
+            {
+                var handler = Changed;
+                if (handler != null) handler();
+            }
+        }
+
         private static string FormatCheckError(Exception ex)
         {
             var webEx = ex as WebException;
@@ -578,9 +655,10 @@ namespace BasaltTray
             {
                 var httpResp = webEx.Response as HttpWebResponse;
                 if (httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound)
-                    return "暂未检测到公开的托盘发布包（HTTP 404）";
+                    return I18n.T("暂未检测到公开的托盘发布包（HTTP 404）",
+                        "No public tray release found yet (HTTP 404)");
             }
-            return "检查托盘更新未完成：" + ex.Message;
+            return I18n.T("检查托盘更新未完成：", "Tray update check failed: ") + ex.Message;
         }
 
         /// <summary>
@@ -601,7 +679,7 @@ namespace BasaltTray
                 token = cts.Token;
                 status.Phase = TrayUpdatePhase.Checking;
                 status.Percent = 0;
-                status.Message = "正在检查托盘更新…";
+                status.Message = I18n.T("正在检查托盘更新…", "Checking for tray updates…");
             }
             var notify = Changed;
             if (notify != null) notify();
@@ -619,20 +697,18 @@ namespace BasaltTray
                             s.Phase = TrayUpdatePhase.UpToDate;
                             s.TargetVersion = asset.Version;
                             s.Candidate = null;
-                            s.Message = "当前托盘已是最新版本 v" + currentVersion;
+                            s.Message = I18n.T("当前托盘已是最新版本 v", "Basalt Tray is up to date (v") +
+                                currentVersion + (I18n.IsEnglish ? ")" : "");
                         });
                         return;
                     }
 
-                    string sizeText = asset.Size >= 1048576
-                        ? (asset.Size / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB"
-                        : Math.Max(1, (int)Math.Round(asset.Size / 1024.0)).ToString(CultureInfo.InvariantCulture) + " KB";
                     PublishIfCurrent(myGen, s => {
                         s.Phase = TrayUpdatePhase.Available;
                         s.TargetVersion = asset.Version;
                         s.TargetBytes = asset.Size;
                         s.Candidate = asset;
-                        s.Message = "发现托盘新版本 v" + asset.Version + " · " + sizeText + "\n热更新全程不中断模型服务";
+                        s.Message = FormatAvailableMessage(asset.Version, asset.Size);
                     });
                 }
                 catch (OperationCanceledException) { }
@@ -668,7 +744,8 @@ namespace BasaltTray
                 token = cts.Token;
                 status.Phase = TrayUpdatePhase.Downloading;
                 status.Percent = 0;
-                status.Message = "正在下载托盘 v" + candidate.Version + "…";
+                status.Message = I18n.T("正在下载托盘 v" + candidate.Version + "…",
+                    "Downloading tray v" + candidate.Version + "…");
             }
             var notify = Changed;
             if (notify != null) notify();
@@ -686,7 +763,8 @@ namespace BasaltTray
                             if (s.Phase == TrayUpdatePhase.Downloading)
                             {
                                 s.Percent = pct;
-                                s.Message = "正在下载托盘 v" + candidate.Version + " · " + pct + "%";
+                                s.Message = I18n.T("正在下载托盘 v" + candidate.Version + " · " + pct + "%",
+                                    "Downloading tray v" + candidate.Version + " · " + pct + "%");
                             }
                         });
                     }, token);
@@ -727,7 +805,8 @@ namespace BasaltTray
                     bool canApply = PublishIfCurrent(myGen, s => {
                         s.Phase = TrayUpdatePhase.Applying;
                         s.Percent = 100;
-                        s.Message = "正在热替换托盘并无缝重启至 v" + candidate.Version + "…";
+                        s.Message = I18n.T("正在热替换托盘并无缝重启至 v" + candidate.Version + "…",
+                            "Applying hot update and restarting to v" + candidate.Version + "…");
                     });
                     if (!canApply)
                     {
@@ -755,10 +834,11 @@ namespace BasaltTray
                     if (gateAcquired && releaseCommitGate != null) releaseCommitGate();
                     try { if (Directory.Exists(unpackDir)) Directory.Delete(unpackDir, true); } catch (IOException) { }
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch (IOException) { }
+                    ErrorLog.Record(storeDir, "自更新", ErrorCode.TraySelfUpdateFault, ex);
                     PublishIfCurrent(myGen, s => {
                         s.Phase = TrayUpdatePhase.Failed;
                         s.Percent = 0;
-                        s.Message = "托盘自更新失败：" + ex.Message;
+                        s.Message = I18n.T("托盘自更新失败：", "Tray self-update failed: ") + ex.Message;
                     });
                 }
             });

@@ -29,6 +29,7 @@ test("同一会话按请求选模，手选始终优先，失败不改投，并�
     { id: "third-thinker", image: true, video: false, reasoning: ["high", "low"], available: true, context: 131072 },
   ]
   mkdirSync(join(root, "BasaltTray"))
+  writeFileSync(join(root, "BasaltTray", "language.txt"), "zh-CN")
   const publish = (selected, models = rows) =>
     writeFileSync(file, JSON.stringify({ version: 1, selected, models }))
 
@@ -126,4 +127,17 @@ test("同一会话按请求选模，手选始终优先，失败不改投，并�
   transform(editor)
   await assert.rejects(route(), /地址/)
   assert.equal(await route("primary", "fixed", "google"), "fixed")
+
+  // 英文偏好与 paths.json 自定义端口联动：输出英文诊断报错并匹配自定义回环端口
+  writeFileSync(join(root, "BasaltTray", "paths.json"), "// custom port & lang\n{\"port\":18090,\"language\":\"zh-CN\"}")
+  writeFileSync(join(root, "BasaltTray", "language.txt"), "en-US")
+  provider.settings.baseURL = "http://127.0.0.1:18090/v1"
+  publish("first")
+  transform(editor)
+  assert.equal(await route(), "first")
+
+  publish("missing")
+  await assert.rejects(route(), /unavailable/i)
+  writeFileSync(file, "{invalid")
+  await assert.rejects(route(), /selection record/i)
 })

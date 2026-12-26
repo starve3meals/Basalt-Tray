@@ -13,7 +13,9 @@ namespace BasaltTray
 {
     internal static class Brand
     {
-        internal const string Title = "Basalt 本地模型";
+        internal const string PrimaryShortcutName = "Basalt Tray";
+        internal const string LegacyChineseShortcutName = "Basalt 本地模型";
+        internal static string Title { get { return I18n.T("Basalt 本地模型", "Basalt Local LLM"); } }
         private static string Logo { get { return Path.Combine(Paths.Root, "Basalt.ico"); } }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -142,22 +144,37 @@ namespace BasaltTray
             string hint;
             switch (value.Mode)
             {
-                case Mode.Ready: hint = value.Data.Model + " 已加载，可随时响应"; break;
-                case Mode.Busy: hint = value.Data.Loading ? "正在加载模型" : "正在处理请求"; break;
-                case Mode.Handoff: hint = "ComfyUI 正在使用显卡"; break;
-                case Mode.Paused: hint = "模型已卸载，等待手动恢复"; break;
-                default: hint = value.Detail; break;
+                case Mode.Ready:
+                    hint = I18n.IsEnglish
+                        ? value.Data.Model + " loaded, ready"
+                        : value.Data.Model + " 已加载，可随时响应";
+                    break;
+                case Mode.Busy:
+                    hint = value.Data.Loading
+                        ? I18n.T("正在加载模型", "Loading model…")
+                        : I18n.T("正在处理请求", "Generating…");
+                    break;
+                case Mode.Handoff:
+                    hint = I18n.T("ComfyUI 正在使用显卡", "GPU reserved by ComfyUI");
+                    break;
+                case Mode.Paused:
+                    hint = I18n.T("模型已卸载，等待手动恢复", "Model unloaded, paused");
+                    break;
+                default:
+                    hint = value.Detail;
+                    break;
             }
             string ver = !String.IsNullOrEmpty(value.Data.EngineVersion) ? " v" + value.Data.EngineVersion : "";
-            string text = Title + ver + "  ·  " + Flyout.Label(value.Mode) + "\n" + hint;
+            string head = I18n.IsEnglish ? "Basalt Tray" : Title;
+            string text = head + ver + "  ·  " + Flyout.Label(value.Mode) + "\n" + hint;
             return text.Length <= 63 ? text : text.Substring(0,61) + "…";
         }
     }
 
-    // 开始菜单与启动目录只管理同名、同目标、同参数的当前用户快捷方式。
+    // 开始菜单与启动目录只管理同名、同目标、同参数的当前用户快捷方式；新建使用 Basalt Tray.lnk 并原地兼容既有中文旧快捷方式。
     internal sealed class Shortcut
     {
-        private readonly string path, argument, executable;
+        private readonly string primaryPath, legacyPath, argument, executable;
         private static readonly string Program = Assembly.GetExecutingAssembly().Location;
         private const string StartupKey =
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
@@ -170,8 +187,9 @@ namespace BasaltTray
         internal Shortcut(string directory, string argument, string target)
         {
             if (String.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
-                throw new IOException("找不到本机快捷方式目录");
-            path = Path.Combine(directory, Brand.Title + ".lnk");
+                throw new IOException(I18n.T("找不到本机快捷方式目录", "Local shortcut directory not found"));
+            primaryPath = Path.Combine(directory, Brand.PrimaryShortcutName + ".lnk");
+            legacyPath = Path.Combine(directory, Brand.LegacyChineseShortcutName + ".lnk");
             this.argument = argument; executable = target;
         }
 
@@ -188,7 +206,9 @@ namespace BasaltTray
                         link.TargetPath = executable;
                         link.Arguments = argument;
                         link.WorkingDirectory = Path.GetDirectoryName(executable);
-                        link.Description = argument == "--login" ? "登录后静默启动，按需加载本地模型" : "打开 Basalt 托盘菜单";
+                        link.Description = argument == "--login"
+                            ? I18n.T("登录后静默启动，按需加载本地模型", "Launch silently at sign-in and load local models on demand")
+                            : I18n.T("打开 Basalt 托盘菜单", "Open Basalt Tray flyout");
                         link.IconLocation = executable + ",0";
                         link.Save();
                     }
@@ -200,12 +220,28 @@ namespace BasaltTray
             finally { Marshal.FinalReleaseComObject(shell); }
         }
 
+        private bool VerifyExistingCandidate(string candidatePath)
+        {
+            if (!File.Exists(candidatePath)) return false;
+            if ((File.GetAttributes(candidatePath) & FileAttributes.ReparsePoint) != 0 || !Link(candidatePath, false))
+                throw new IOException(I18n.T("同名快捷方式已被占用", "A shortcut with the same name is already used by another target"));
+            return true;
+        }
+
+        private string ActiveStartupFileName()
+        {
+            if (File.Exists(primaryPath)) return Path.GetFileName(primaryPath);
+            if (File.Exists(legacyPath)) return Path.GetFileName(legacyPath);
+            return Path.GetFileName(primaryPath);
+        }
+
         internal bool DisabledByWindows
         {
             get
             {
-                var setting = Registry.GetValue(StartupKey, Path.GetFileName(path), null) as byte[];
-                return argument == "--login" && setting != null && setting.Length > 0 && (setting[0] & 1) != 0;
+                if (argument != "--login") return false;
+                var setting = Registry.GetValue(StartupKey, ActiveStartupFileName(), null) as byte[];
+                return setting != null && setting.Length > 0 && (setting[0] & 1) != 0;
             }
         }
 
@@ -213,31 +249,37 @@ namespace BasaltTray
         {
             get
             {
-                if (!File.Exists(path)) return false;
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 || !Link(path, false))
-                    throw new IOException("同名快捷方式已被占用");
-                return true;
+                if (VerifyExistingCandidate(primaryPath)) return true;
+                if (VerifyExistingCandidate(legacyPath)) return true;
+                return false;
             }
         }
 
         internal void Set(bool enabled)
         {
-            if (enabled && DisabledByWindows) throw new InvalidOperationException("系统已禁用此启动项");
+            if (enabled && DisabledByWindows)
+                throw new InvalidOperationException(I18n.T("系统已禁用此启动项", "This startup item is disabled in Windows Settings"));
             if (Exists == enabled) return;
             if (enabled)
             {
-                string parent = Path.GetDirectoryName(path);
+                string parent = Path.GetDirectoryName(primaryPath);
                 Directory.CreateDirectory(parent);
                 string temp = Path.Combine(parent, "Basalt-" + Guid.NewGuid().ToString("N") + ".lnk");
                 try
                 {
-                    if (!Link(temp,true) || !Link(temp,false)) throw new IOException("无法核对快捷方式");
-                    File.Move(temp,path);
+                    if (!Link(temp,true) || !Link(temp,false))
+                        throw new IOException(I18n.T("无法核对快捷方式", "Failed to verify created shortcut"));
+                    File.Move(temp, primaryPath);
                 }
                 finally { if (File.Exists(temp)) File.Delete(temp); }
             }
-            else File.Delete(path);
-            if (Exists != enabled) throw new IOException("快捷方式未生效");
+            else
+            {
+                if (VerifyExistingCandidate(primaryPath)) File.Delete(primaryPath);
+                if (VerifyExistingCandidate(legacyPath)) File.Delete(legacyPath);
+            }
+            if (Exists != enabled)
+                throw new IOException(I18n.T("快捷方式未生效", "Shortcut change did not take effect"));
         }
 
         internal static void Install()
@@ -271,7 +313,8 @@ namespace BasaltTray
                 if (e.Button == Forms.MouseButtons.Left || e.Button == Forms.MouseButtons.Right)
                     open(Forms.Cursor.Position);
             };
-            Update(new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…"));
+            Update(new View(Mode.Starting,ActionKind.None,null,
+                I18n.T("正在核对服务状态…", "Checking service status…")));
             icon.Visible = true;
         }
 

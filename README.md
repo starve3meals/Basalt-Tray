@@ -6,7 +6,7 @@
 
 **零外部依赖的 Windows 原生系统托盘引擎管家 — 专为本机 Basalt 本地大模型打造**
 
-按需显存驻留 · ComfyUI 跨进程显卡礼让 · Minisign 签名原子升级与回滚 · OpenCode 动态模型跟随
+按需显存驻留 · 中英双语即时热切换 · ComfyUI 跨进程显卡礼让 · Minisign 签名原子升级与回滚 · OpenCode 动态模型跟随
 
 [![Release](https://img.shields.io/github/v/release/starve3meals/Basalt-Tray?display_name=tag&cacheSeconds=300&style=flat-square&label=Release&color=0e8a6d)](https://github.com/starve3meals/Basalt-Tray/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
@@ -23,7 +23,7 @@
 
 ## 界面实拍
 
-原生 WPF 悬浮面板跟随 Windows 10 / 11 系统浅色与深色主题实时切换，支持全键盘方向键与 `Esc` 逐级导航，双轨等宽展示整卡显存（VRAM）与系统内存（RAM）实时水位。
+原生 WPF 悬浮面板跟随 Windows 10 / 11 系统浅色与深色主题实时切换，首次启动按系统显示语言自动匹配**简体中文 / English**（点击顶栏 **`EN` / `中`** 微胶囊即可零重启即时热切换），支持全键盘方向键与 `Esc` 逐级导航，双轨等宽展示整卡显存（VRAM）与系统内存（RAM）实时水位。
 
 | 浅色外观 · 双轨硬件遥测 | 深色外观 · 自适应系统主题 |
 | :---: | :---: |
@@ -39,9 +39,9 @@
 
 本地运行 30B+ 参数大模型时，最常见的痛点不是推理本身，而是**日常桌面工作流中的显存争用、多模型频繁切模、引擎升级丢配置以及后台幽灵进程**。`Basalt Tray` 以单文件级轻量体积将这些系统工程细节收敛进任务栏右下角：
 
-### 1. 纯粹零依赖原生二进制（Zero-Dependency Native Footprint）
-- **无需安装额外 SDK 或 WebView 运行时**：完全基于 Windows 系统自带的 `.NET Framework 4.8` `csc.exe` 一步编译，零 NuGet 第三方包、零新增监听端口、零推理流量代理。
-- **克制的视觉与交互设计**：主菜单保持清爽的 5 行基准高度，折叠抽屉与页脚微胶囊按需原位展开；数字指标采用 `Tabular` 等宽字形对齐，内置无闪烁双缓冲界面刷新。
+### 1. 纯粹零依赖原生二进制与双语即时切换（Zero-Dependency Native & Bilingual UI）
+- **无需安装额外 SDK 或 WebView 运行时**：完全基于 Windows 系统自带的 `.NET Framework 4.8` `csc.exe` 一步编译，零 NuGet 第三方包、零附属 `.resources.dll`、零新增监听端口、零推理流量代理。
+- **中英双语零重启热切换**：首次运行自动跟随 Windows 系统显示语言（`zh*` 默认简体中文，其他国际语种默认 `English`）；点击面板顶栏 **`EN` / `中`** 微胶囊即可毫秒级切换全界面、在途更新摘要与托盘悬停提示，保持 5 行基准高度零膨胀。
 
 ### 2. 按需显存驻留与精准双轨硬件遥测（On-Demand VRAM Lifecycle）
 - **懒加载守护（`--lazy`）**：登录系统后静默拉起 Basalt 进入零显存占用的「待命」态，第一条推理请求抵达时才按需装入权重；支持 `5 / 15 / 30 / 60 分钟` 空闲自动卸载（`/v1/unload`）。
@@ -54,7 +54,7 @@
 ### 4. 内置 Minisign 密码学验签升级、配额回滚与托盘无感热更新（Verified Upgrades & Hot Self-Update）
 - **Basalt 引擎安全升级**：纯 C# 内置实现 `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512`（Minisign 规范），固定官方公钥离线核验 `release.json.minisig`、受信任注释标签与单句柄 `SHA-256`，前置检查 NVIDIA 驱动主版本、`uv.exe` 与磁盘余量。
 - **增量资产保护与一键回滚**：在显卡互斥锁保护下仅按受管清单备份并替换引擎文件，100% 保留 `bin\` 下的 `FFmpeg` / `cuBLAS` DLL、模型权重、配置文件及个人手工备份；自动留存最近 2 份受管升级备份，发现新版回归可经全量哈希复核一键回退。
-- **托盘自身热更新**：点击面板左下角 `Basalt Tray · v1.4.0` 即可在线检查托盘更新，核验 `SHA-256` 与程序集签名元数据后原位原子替换并通过 `--relaunch` 互斥锁平滑交接重启，**全程不中断正在运行的 Basalt 服务**，并自动同步已安装的 OpenCode 插件。
+- **托盘自身热更新**：点击面板左下角 `Basalt Tray · v1.5.0` 即可在线检查托盘更新，核验 `SHA-256` 与程序集标识元数据后原位原子替换并通过 `--relaunch` 互斥锁平滑交接重启，**全程不中断正在运行的 Basalt 服务**，并自动同步已安装的 OpenCode 插件。
 
 ### 5. OpenCode 实时选模跟随与推理档位透传（Dynamic OpenCode Routing）
 - 配套插件 [`opencode/basalt-tray.js`](./opencode/basalt-tray.js) 利用 `experimental.model.resolve` 让所有绑定 `basalt/tray-follow` 的 Agent 实时跟随托盘首选模型切换，无需重开终端或改配置文件。
@@ -99,7 +99,7 @@ stateDiagram-v2
 
 ### 方式一：下载预编译 Release（推荐）
 
-1. 前往 [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) 下载最新的 `BasaltTray-v1.4.0-windows-x64.zip`（可通过随附 `SHA256SUMS.txt` 校验完整性）并解压至固定目录（例如 `D:\Basalt-Tray`）。
+1. 前往 [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) 下载最新的 `BasaltTray-v1.5.0-windows-x64.zip`（可通过随附 `SHA256SUMS.txt` 校验完整性）并解压至固定目录（例如 `D:\Basalt-Tray`）。
 2. 若你的 Basalt 未安装在默认路径 `D:\Basalt`，请先参阅下方 [自定义路径配置](#路径与环境配置) 创建 `paths.json`。
 3. 在解压目录打开 PowerShell 注册当前用户快捷方式并启动托盘：
 
@@ -118,7 +118,7 @@ Start-Process -FilePath $exe -ArgumentList '--login' -WindowStyle Hidden
 git clone https://github.com/starve3meals/Basalt-Tray.git
 Set-Location .\Basalt-Tray
 
-# 编译并运行全套隔离单元测试（480+ 断言）
+# 编译并运行全套隔离单元测试（530+ 断言）
 .\build.ps1 -Test
 
 # 注册开始菜单/登录启动项并后台拉起托盘
@@ -138,9 +138,9 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
 | 服务监听端口 | `17891` | 主推理与状态端口；若配置了独立回环 `web-port` 将自动按 PID 发现 |
 | ComfyUI 交接文件 | `D:\ComfyUI-MCP\state\gpu-reservation.json` | 可选；未安装 ComfyUI-MCP 时自动跳过交接检测 |
 | GPU 互斥锁名 | `Local\ComfyUI_MCP_31bb_gpu` | 引擎升级切换与显存控制前遵循的本会话跨进程锁（仅接受 `Local\` 前缀） |
-| 托盘本地状态目录 | `%LOCALAPPDATA%\BasaltTray` | 存放偏好设置、`paths.json`、`models.json`、可选 `api-key.txt` 与诊断摘要 |
+| 托盘本地状态目录 | `%LOCALAPPDATA%\BasaltTray` | 存放偏好设置（`language.txt`、`idle-minutes.txt`）、`paths.json`、`models.json`、可选 `api-key.txt` 与诊断摘要 |
 
-### 自定义安装路径（`paths.json` 或环境变量）
+### 自定义安装路径与初始语言（`paths.json` 或环境变量）
 
 若你的 Basalt 安装在其他盘符或自定义端口，可新建 `%LOCALAPPDATA%\BasaltTray\paths.json`（支持 `//` 行注释）：
 
@@ -150,15 +150,18 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API 端口（1 ~ 65535）
   "port": 17891,
+  // 可选：初始默认界面语言（"zh-CN" 或 "en-US"；面板顶栏手动切换后的 language.txt 优先级更高）
+  "language": "zh-CN",
   // 可选：ComfyUI-MCP 显卡交接状态文件与本会话 Local\ 互斥锁名称
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",
   "gpuLockName": "Local\\ComfyUI_MCP_31bb_gpu"
 }
 ```
 
-亦可通过环境变量提供环境级配置（优先级：**`paths.json` ＞ 环境变量 ＞ 默认值**）：
+亦可通过环境变量提供环境级配置（路径优先级：**`paths.json` ＞ 环境变量 ＞ 默认值**；语言优先级：**`language.txt` ＞ `paths.json` ＞ `BASALT_LANG` ＞ Windows 系统语言**）：
 - `BASALT_ROOT`：覆盖 `basaltRoot`
 - `BASALT_PORT`：覆盖 `port`
+- `BASALT_LANG`：指定初始界面语言（`zh-CN` / `en-US`）
 - `COMFYUI_MCP_HANDOFF`：覆盖 `handoffPath`
 - `COMFYUI_MCP_LOCK`：覆盖 `gpuLockName`
 
@@ -183,7 +186,7 @@ Start-Process -FilePath .\bin\BasaltTray.exe -ArgumentList '--login' -WindowStyl
 - 点击主卡片标题 **`模型名 ›`** 展开模型抽屉，悬停可查看完整模型 ID 与不可用原因。
 - **已加载**：当前实际驻留显存的模型；**首选**：供 OpenCode `tray-follow` 路由跟随的目标模型。
 - 当你在网页管理台修改了 `basalt_config.json`，或在 `models\` 目录放入了新的 `.basalt` 权重包但尚未登记时，**Basalt 服务管理** 行会自动亮起温和提醒，展开即可一键重启生效。
-- 点击面板左下角 **`Basalt Tray · v1.4.0`** 可随时在线检查并热更新托盘自身。
+- 点击面板顶栏 **`EN` / `中`** 可随时切换中英文界面；点击左下角 **`Basalt Tray · v1.5.0`** 可在线检查并热更新托盘自身。
 
 ### 配置 OpenCode 动态跟随（`basalt/tray-follow`）
 
@@ -227,7 +230,7 @@ node --test tests\Follow.mjs
 ### 命令行启动参数
 - `--login`：系统登录静默入口，复用已有引擎或附加 `--lazy` 后台拉起一次服务。
 - `--show`：开始菜单交互入口，若托盘已运行则直接唤出主面板。
-- `--install-links`：在当前用户「开始菜单」与「启动」目录核验并创建快捷方式（发现非本程序同名项时安全拒绝覆盖）。
+- `--install-links`：在当前用户「开始菜单」与「启动」目录核验并创建 `Basalt Tray.lnk` 快捷方式（自动兼容旧版 `Basalt 本地模型.lnk`，发现非本程序同名项时安全拒绝覆盖）。
 - `--relaunch`：供托盘热自更新接力等待旧实例释放互斥锁的内部参数。
 
 ---

@@ -147,7 +147,7 @@ namespace BasaltTray
             if (!IsTrustedHost(uri)) throw new InvalidDataException("拒绝访问非官方发布地址");
             var req = (HttpWebRequest)WebRequest.Create(uri);
             req.Method = "GET";
-            req.UserAgent = "BasaltTray/1.4";
+            req.UserAgent = "BasaltTray/1.5";
             req.AllowAutoRedirect = false;
             req.Timeout = 15000;
             req.ReadWriteTimeout = 30000;
@@ -166,42 +166,47 @@ namespace BasaltTray
                 {
                     string location = resp.Headers["Location"];
                     resp.Close();
-                    if (String.IsNullOrWhiteSpace(location)) throw new InvalidDataException("发布重定向缺少目标地址");
+                    if (String.IsNullOrWhiteSpace(location))
+                        throw new InvalidDataException(I18n.T("发布重定向缺少目标地址", "Release redirect missing Location header"));
                     var next = new Uri(new Uri(current), location);
-                    if (!IsTrustedHost(next)) throw new InvalidDataException("拒绝跳转到非官方下载域名");
+                    if (!IsTrustedHost(next))
+                        throw new InvalidDataException(I18n.T("拒绝跳转到非官方下载域名", "Blocked redirect to untrusted download host"));
                     current = next.AbsoluteUri;
                     continue;
                 }
                 if (resp.StatusCode != HttpStatusCode.OK)
                 {
                     resp.Close();
-                    throw new IOException("远端发布服务器返回状态异常");
+                    throw new IOException(I18n.T("远端发布服务器返回状态异常", "Release server returned an unexpected status"));
                 }
                 return resp;
             }
-            throw new IOException("发布地址重定向次数过多");
+            throw new IOException(I18n.T("发布地址重定向次数过多", "Too many release URL redirects"));
         }
 
         /// <summary>下载有界小型元数据文件（如 release.json、tray-release.json 与 .minisig）。</summary>
         public byte[] FetchSmall(string url, int maxBytes, CancellationToken cancel)
         {
             if (!IsAllowedReleaseUrl(url))
-                throw new InvalidDataException("非预期的发布清单地址");
+                throw new InvalidDataException(I18n.T("非预期的发布清单地址", "Disallowed release manifest URL"));
             using (var resp = OpenFollowingTrustedRedirects(url))
             using (var stream = resp.GetResponseStream())
             using (var ms = new MemoryStream())
             {
-                if (resp.ContentLength > maxBytes) throw new InvalidDataException("发布清单体积超出安全上限");
+                if (resp.ContentLength > maxBytes)
+                    throw new InvalidDataException(I18n.T("发布清单体积超出安全上限", "Release manifest exceeds size limit"));
                 var buffer = new byte[8192];
                 while (true)
                 {
                     cancel.ThrowIfCancellationRequested();
                     int read = stream.Read(buffer, 0, buffer.Length);
                     if (read <= 0) break;
-                    if (ms.Length + read > maxBytes) throw new InvalidDataException("发布清单体积超出安全上限");
+                    if (ms.Length + read > maxBytes)
+                        throw new InvalidDataException(I18n.T("发布清单体积超出安全上限", "Release manifest exceeds size limit"));
                     ms.Write(buffer, 0, read);
                 }
-                if (ms.Length == 0) throw new InvalidDataException("发布清单为空");
+                if (ms.Length == 0)
+                    throw new InvalidDataException(I18n.T("发布清单为空", "Release manifest is empty"));
                 return ms.ToArray();
             }
         }
@@ -210,9 +215,9 @@ namespace BasaltTray
         public void DownloadFile(string url, string destination, long expectedBytes, Action<int> onProgress, CancellationToken cancel)
         {
             if (!IsAllowedReleaseUrl(url))
-                throw new InvalidDataException("非预期的归档下载地址");
+                throw new InvalidDataException(I18n.T("非预期的归档下载地址", "Disallowed archive download URL"));
             if (expectedBytes <= 0 || expectedBytes > (1024L << 20))
-                throw new InvalidDataException("归档声明大小超出允许范围");
+                throw new InvalidDataException(I18n.T("归档声明大小超出允许范围", "Declared archive size out of allowed bounds"));
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             string part = destination + ".part";
             try
@@ -222,7 +227,8 @@ namespace BasaltTray
                 using (var output = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                 {
                     if (resp.ContentLength > 0 && resp.ContentLength != expectedBytes)
-                        throw new InvalidDataException("远端归档长度与签名清单不一致");
+                        throw new InvalidDataException(I18n.T("远端归档长度与签名清单不一致",
+                            "Remote archive size does not match signed manifest"));
                     var buffer = new byte[65536];
                     long total = 0;
                     int lastPercent = -1;
@@ -232,7 +238,9 @@ namespace BasaltTray
                         int read = stream.Read(buffer, 0, buffer.Length);
                         if (read <= 0) break;
                         total += read;
-                        if (total > expectedBytes) throw new InvalidDataException("下载字节数超出签名清单上限");
+                        if (total > expectedBytes)
+                            throw new InvalidDataException(I18n.T("下载字节数超出签名清单上限",
+                                "Downloaded bytes exceeded signed manifest size"));
                         output.Write(buffer, 0, read);
                         int pct = (int)((total * 100L) / expectedBytes);
                         if (pct != lastPercent)
@@ -241,7 +249,8 @@ namespace BasaltTray
                             if (onProgress != null) onProgress(pct);
                         }
                     }
-                    if (total != expectedBytes) throw new EndOfStreamException("归档下载未完整结束");
+                    if (total != expectedBytes)
+                        throw new EndOfStreamException(I18n.T("归档下载未完整结束", "Archive download ended prematurely"));
                     output.Flush(true);
                 }
                 if (File.Exists(destination)) File.Delete(destination);
@@ -311,7 +320,9 @@ namespace BasaltTray
         {
             int exitCode = Launch.RunProcess(exe, arguments, workingDirectory, timeoutMs);
             if (exitCode != 0)
-                throw new InvalidOperationException(stepLabel + "未通过（退出码 " + exitCode + "）");
+                throw new InvalidOperationException(I18n.IsEnglish
+                    ? stepLabel + " failed (exit code " + exitCode + ")"
+                    : stepLabel + "未通过（退出码 " + exitCode + "）");
         }
 
         /// <summary>在无窗口作业保护下读取指定引擎二进制的真实版本号。</summary>
@@ -367,8 +378,10 @@ namespace BasaltTray
         internal static int CompareVersions(string left, string right)
         {
             int[] a, b;
-            if (!TryParseVersion(left, out a)) throw new InvalidDataException("无法识别版本号 " + left);
-            if (!TryParseVersion(right, out b)) throw new InvalidDataException("无法识别版本号 " + right);
+            if (!TryParseVersion(left, out a))
+                throw new InvalidDataException(I18n.T("无法识别版本号 ", "Invalid version string ") + left);
+            if (!TryParseVersion(right, out b))
+                throw new InvalidDataException(I18n.T("无法识别版本号 ", "Invalid version string ") + right);
             int max = Math.Max(a.Length, b.Length);
             for (int i = 0; i < max; i++)
             {
@@ -386,30 +399,32 @@ namespace BasaltTray
         {
             string trusted;
             if (!Minisign.Verify(manifestBytes, minisigText, publicKey, out trusted))
-                throw new InvalidDataException("发布清单签名校验未通过");
+                throw new InvalidDataException(I18n.T("发布清单签名校验未通过", "Release manifest Minisign verification failed"));
 
             string jsonText = new UTF8Encoding(false, true).GetString(manifestBytes);
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(jsonText);
             if (root == null || !Equals(root.ContainsKey("schema") ? root["schema"] : null, 1))
-                throw new InvalidDataException("不支持的发布清单格式版本");
+                throw new InvalidDataException(I18n.T("不支持的发布清单格式版本", "Unsupported release manifest schema version"));
 
             string version = root.ContainsKey("version") ? root["version"] as string : null;
             string tag = root.ContainsKey("tag") ? root["tag"] as string : null;
             int[] parsedVer;
             if (!TryParseVersion(version, out parsedVer) || String.IsNullOrWhiteSpace(tag) || tag != "v" + version)
-                throw new InvalidDataException("发布清单版本标签不一致");
+                throw new InvalidDataException(I18n.T("发布清单版本标签不一致", "Release manifest version and tag mismatch"));
 
             if (String.IsNullOrWhiteSpace(trusted) ||
                 (!String.Equals(trusted.Trim(), "basalt " + tag, StringComparison.Ordinal) &&
                  !trusted.Trim().EndsWith(" " + tag, StringComparison.Ordinal)))
-                throw new InvalidDataException("签名受信任注释与版本标签不匹配");
+                throw new InvalidDataException(I18n.T("签名受信任注释与版本标签不匹配",
+                    "Minisign trusted comment does not match release tag"));
 
             int minDriver = 0;
             if (root.ContainsKey("min_driver") && root["min_driver"] != null)
                 minDriver = Convert.ToInt32(root["min_driver"], CultureInfo.InvariantCulture);
 
             var assets = root.ContainsKey("assets") ? root["assets"] as IList : null;
-            if (assets == null) throw new InvalidDataException("发布清单缺少归档列表");
+            if (assets == null)
+                throw new InvalidDataException(I18n.T("发布清单缺少归档列表", "Release manifest missing assets list"));
 
             foreach (object item in assets)
             {
@@ -424,7 +439,7 @@ namespace BasaltTray
                 if (String.IsNullOrWhiteSpace(name) || !IsSafeFileName(name) ||
                     !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
                     size <= 0 || !IsHex64(sha))
-                    throw new InvalidDataException("windows-x64 归档元数据无效");
+                    throw new InvalidDataException(I18n.T("windows-x64 归档元数据无效", "Invalid windows-x64 asset metadata"));
                 return new ReleaseAsset {
                     Version = version,
                     Tag = tag,
@@ -436,7 +451,8 @@ namespace BasaltTray
                     Signed = true
                 };
             }
-            throw new InvalidDataException("该版本未提供 windows-x64 发行包");
+            throw new InvalidDataException(I18n.T("该版本未提供 windows-x64 发行包",
+                "No windows-x64 archive available in this release"));
         }
 
         /// <summary>
@@ -451,7 +467,7 @@ namespace BasaltTray
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
             {
                 if (archive.Entries.Count > MaxZipEntries)
-                    throw new InvalidDataException("归档条目数量超出安全上限");
+                    throw new InvalidDataException(I18n.T("归档条目数量超出安全上限", "Archive entry count exceeds safety limit"));
                 foreach (var entry in archive.Entries)
                 {
                     int slash = entry.FullName.IndexOfAny(new[] { '/', '\\' });
@@ -462,7 +478,9 @@ namespace BasaltTray
                     }
                 }
             }
-            throw new InvalidDataException("无法从本地归档识别目标版本号，请保留官方包名 basalt-vX.Y.Z-windows-x64.zip");
+            throw new InvalidDataException(I18n.T(
+                "无法从本地归档识别目标版本号，请保留官方包名 basalt-vX.Y.Z-windows-x64.zip",
+                "Cannot determine version from archive; keep official filename basalt-vX.Y.Z-windows-x64.zip"));
         }
 
         private static string ParseVersionToken(string name)
@@ -524,7 +542,7 @@ namespace BasaltTray
             string current = Path.GetFullPath(targetPath).TrimEnd('\\');
             if (!String.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase) &&
                 !current.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("目标路径超出受管根目录");
+                throw new InvalidDataException(I18n.T("目标路径超出受管根目录", "Target path escapes managed root directory"));
 
             while (!String.IsNullOrEmpty(current) && current.Length >= fullRoot.Length)
             {
@@ -532,7 +550,8 @@ namespace BasaltTray
                 {
                     FileAttributes attr = File.GetAttributes(current);
                     if ((attr & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidDataException("拒绝操作包含重解析点或目录联接的路径");
+                        throw new InvalidDataException(I18n.T("拒绝操作包含重解析点或目录联接的路径",
+                            "Refused to operate on path containing a symlink or junction"));
                 }
                 if (String.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase)) break;
                 current = Path.GetDirectoryName(current);
@@ -581,7 +600,8 @@ namespace BasaltTray
                         archiveSha.TransformFinalBlock(buffer, 0, 0);
                         string actualSha = ToLowerHex(archiveSha.Hash);
                         if (!String.Equals(actualSha, expectedArchiveSha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("归档 SHA-256 与官方签名清单不一致");
+                            throw new InvalidDataException(I18n.T("归档 SHA-256 与官方签名清单不一致",
+                                "Archive SHA-256 does not match signed manifest"));
                     }
                     stream.Position = 0;
                 }
@@ -589,7 +609,7 @@ namespace BasaltTray
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, true))
                 {
                     if (archive.Entries.Count == 0 || archive.Entries.Count > MaxZipEntries)
-                        throw new InvalidDataException("归档条目数异常");
+                        throw new InvalidDataException(I18n.T("归档条目数异常", "Unexpected entry count in archive"));
 
                     var fileEntries = new List<ZipArchiveEntry>();
                     string commonRoot = null;
@@ -612,7 +632,8 @@ namespace BasaltTray
                             else if (!String.Equals(commonRoot, head, StringComparison.Ordinal)) hasSingleRoot = false;
                         }
                     }
-                    if (fileEntries.Count == 0) throw new InvalidDataException("归档内无有效文件");
+                    if (fileEntries.Count == 0)
+                        throw new InvalidDataException(I18n.T("归档内无有效文件", "Archive contains no valid files"));
 
                     long totalBytes = 0;
                     foreach (var entry in fileEntries)
@@ -620,17 +641,19 @@ namespace BasaltTray
                         cancel.ThrowIfCancellationRequested();
                         string norm = entry.FullName.Replace('\\', '/');
                         if (norm.StartsWith("/", StringComparison.Ordinal))
-                            throw new InvalidDataException("归档包含非法绝对路径");
+                            throw new InvalidDataException(I18n.T("归档包含非法绝对路径", "Archive contains illegal absolute path"));
                         if (hasSingleRoot && commonRoot != null)
                             norm = norm.Substring(commonRoot.Length + 1);
                         if (!IsAllowedManagedPath(norm))
-                            throw new InvalidDataException("归档包含受保护范围外的路径: " + norm);
+                            throw new InvalidDataException(I18n.T("归档包含受保护范围外的路径: ",
+                                "Archive contains path outside managed scope: ") + norm);
                         if (extracted.ContainsKey(norm))
-                            throw new InvalidDataException("归档存在大小写冲突的重复文件: " + norm);
+                            throw new InvalidDataException(I18n.T("归档存在大小写冲突的重复文件: ",
+                                "Archive contains case-colliding duplicate entry: ") + norm);
 
                         string dest = Path.GetFullPath(Path.Combine(stagingDir, norm.Replace('/', '\\')));
                         if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("归档路径越界");
+                            throw new InvalidDataException(I18n.T("归档路径越界", "Archive extraction path out of bounds"));
                         Directory.CreateDirectory(Path.GetDirectoryName(dest));
                         RejectReparsePoints(stagingDir, dest);
 
@@ -647,12 +670,14 @@ namespace BasaltTray
                                 entryWritten += n;
                                 totalBytes += n;
                                 if (totalBytes > MaxUnpackedBytes)
-                                    throw new InvalidDataException("归档解压体积超出安全上限");
+                                    throw new InvalidDataException(I18n.T("归档解压体积超出安全上限",
+                                        "Archive unpacked size exceeds safety limit"));
                                 sha.TransformBlock(buffer, 0, n, null, 0);
                                 output.Write(buffer, 0, n);
                             }
                             if (entry.Length >= 0 && entryWritten != entry.Length)
-                                throw new InvalidDataException("归档条目解压长度不一致");
+                                throw new InvalidDataException(I18n.T("归档条目解压长度不一致",
+                                    "Archive entry unpacked length mismatch"));
                             sha.TransformFinalBlock(buffer, 0, 0);
                             output.Flush(true);
                             extracted[norm] = ToLowerHex(sha.Hash);
@@ -665,7 +690,7 @@ namespace BasaltTray
             string[] requiredAnchors = { "bin/basalt.exe", "pyproject.toml", "uv.lock", "serve/server.py" };
             for (int i = 0; i < requiredAnchors.Length; i++)
                 if (!extracted.ContainsKey(requiredAnchors[i]))
-                    throw new InvalidDataException("归档缺少核心组件 " + requiredAnchors[i]);
+                    throw new InvalidDataException(I18n.T("归档缺少核心组件 ", "Archive missing required component ") + requiredAnchors[i]);
             return extracted;
         }
 
@@ -678,13 +703,17 @@ namespace BasaltTray
             {
                 int? driver = env.ReadNvidiaDriverMajor();
                 if (driver.HasValue && driver.Value < minDriver)
-                    throw new InvalidOperationException("当前显卡驱动版本 " + driver.Value + " 低于新版要求的 R" + minDriver);
+                    throw new InvalidOperationException(I18n.T(
+                        "当前显卡驱动版本 " + driver.Value + " 低于新版要求的 R" + minDriver,
+                        "NVIDIA driver R" + driver.Value + " is older than required R" + minDriver));
             }
             string uv = env.FindUvExecutable();
             if (String.IsNullOrEmpty(uv))
-                throw new InvalidOperationException("未找到 uv.exe，无法同步 Basalt Python 依赖");
+                throw new InvalidOperationException(I18n.T("未找到 uv.exe，无法同步 Basalt Python 依赖",
+                    "uv.exe not found; required to sync Basalt Python dependencies"));
             if (env.GetAvailableFreeBytes(basaltRoot) < MinFreeDiskBytes)
-                throw new InvalidOperationException("Basalt 所在磁盘可用空间不足 1.5 GiB，已取消升级");
+                throw new InvalidOperationException(I18n.T("Basalt 所在磁盘可用空间不足 1.5 GiB，已取消升级",
+                    "Less than 1.5 GiB free disk space on Basalt drive; upgrade cancelled"));
             return uv;
         }
 
@@ -774,14 +803,15 @@ namespace BasaltTray
                     {
                         string actual = ToLowerHex(sha.Hash);
                         if (!String.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("暂存升级文件校验失败，内容已被外部修改: " + Path.GetFileName(destination));
+                            throw new InvalidDataException(I18n.T("暂存升级文件校验失败，内容已被外部修改: ",
+                                "Staged upgrade file hash mismatch (modified externally): ") + Path.GetFileName(destination));
                     }
                 }
                 if (File.Exists(destination))
                 {
                     FileAttributes attrs = File.GetAttributes(destination);
                     if ((attrs & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidDataException("拒绝替换重解析点文件");
+                        throw new InvalidDataException(I18n.T("拒绝替换重解析点文件", "Refused to overwrite symlink/reparse file"));
                     if ((attrs & FileAttributes.ReadOnly) != 0)
                         File.SetAttributes(destination, attrs & ~FileAttributes.ReadOnly);
                     File.Replace(temp, destination, null);
@@ -855,7 +885,8 @@ namespace BasaltTray
                 }
                 if (!locked) return;
                 if (sw.ElapsedMilliseconds >= timeoutMs)
-                    throw new IOException("Basalt 可执行文件仍被进程占用，未做任何磁盘修改");
+                    throw new IOException(I18n.T("Basalt 可执行文件仍被进程占用，未做任何磁盘修改",
+                        "Basalt binaries are still locked by a process; no files were modified"));
                 Thread.Sleep(150);
             }
         }
@@ -896,7 +927,7 @@ namespace BasaltTray
                 effectiveStaged[rel] = kv.Value;
                 string stageFile = Path.Combine(stagingDir, rel.Replace('/', '\\'));
                 if (!File.Exists(stageFile))
-                    throw new InvalidDataException("升级暂存文件缺失: " + rel);
+                    throw new InvalidDataException(I18n.T("升级暂存文件缺失: ", "Staged upgrade file missing: ") + rel);
 
                 string diskPath = Path.Combine(basaltRoot, rel.Replace('/', '\\'));
                 RejectReparsePoints(basaltRoot, diskPath);
@@ -990,26 +1021,32 @@ namespace BasaltTray
                 string engineExe = Path.Combine(basaltRoot, @"bin\basalt.exe");
                 string actualBinVer = env.ReadBinaryVersion(engineExe, basaltRoot);
                 if (String.IsNullOrEmpty(actualBinVer) || CompareVersions(actualBinVer, toVersion) != 0)
-                    throw new InvalidDataException("新引擎二进制实测版本（" +
-                        (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
-                        "）与归档目标版本（" + toVersion + "）不一致");
+                    throw new InvalidDataException(I18n.T(
+                        "新引擎二进制实测版本（" + (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
+                        "）与归档目标版本（" + toVersion + "）不一致",
+                        "Installed engine binary version (" + (String.IsNullOrEmpty(actualBinVer) ? "unknown" : actualBinVer) +
+                        ") does not match target (" + toVersion + ")"));
 
-                env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "uv sync 依赖同步");
+                env.RunChecked(uv, "sync --frozen", basaltRoot, 180000,
+                    I18n.T("uv sync 依赖同步", "uv sync dependency update"));
                 if (File.Exists(configPath))
                 {
-                    env.RunChecked(engineExe, "config check \"" + configPath + "\" --json", basaltRoot, 45000, "新版配置兼容性检查");
-                    env.RunChecked(engineExe, "doctor --config \"" + configPath + "\" --json", basaltRoot, 60000, "新版运行环境诊断");
+                    env.RunChecked(engineExe, "config check \"" + configPath + "\" --json", basaltRoot, 45000,
+                        I18n.T("新版配置兼容性检查", "New version config check"));
+                    env.RunChecked(engineExe, "doctor --config \"" + configPath + "\" --json", basaltRoot, 60000,
+                        I18n.T("新版运行环境诊断", "New version doctor check"));
                 }
                 else
                 {
-                    env.RunChecked(engineExe, "doctor --json", basaltRoot, 60000, "新版运行环境诊断");
+                    env.RunChecked(engineExe, "doctor --json", basaltRoot, 60000,
+                        I18n.T("新版运行环境诊断", "New version doctor check"));
                 }
 
                 if (postVerifyStart != null) postVerifyStart();
             }
             catch (Exception failure)
             {
-                string rollbackNote = "已自动回滚至 v" + fromTag;
+                string rollbackNote = I18n.T("已自动回滚至 v" + fromTag, "automatically rolled back to v" + fromTag);
                 if (touchedTarget)
                 {
                     try
@@ -1030,15 +1067,20 @@ namespace BasaltTray
                         }
                         ClearPycacheSafe(basaltRoot);
                         if (File.Exists(Path.Combine(basaltRoot, "uv.lock")))
-                            env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "回滚 uv sync");
+                            env.RunChecked(uv, "sync --frozen", basaltRoot, 180000,
+                                I18n.T("回滚 uv sync", "Rollback uv sync"));
                         if (rollbackRestart != null) rollbackRestart();
                     }
                     catch (Exception rbEx)
                     {
-                        rollbackNote = "自动回滚遇到异常（" + rbEx.Message + "），备份保留于 " + Path.GetFileName(backupDir);
+                        rollbackNote = I18n.T(
+                            "自动回滚遇到异常（" + rbEx.Message + "），备份保留于 " + Path.GetFileName(backupDir),
+                            "auto-rollback encountered an error (" + rbEx.Message + "); backup preserved at " + Path.GetFileName(backupDir));
                     }
                 }
-                throw new InvalidOperationException("升级失败：" + failure.Message + "；" + rollbackNote, failure);
+                throw new InvalidOperationException(
+                    I18n.T("升级失败：" + failure.Message + "；" + rollbackNote,
+                        "Upgrade failed: " + failure.Message + "; " + rollbackNote), failure);
             }
 
             // 新版引擎与服务已完全就绪后再持久化清单、清理暂存目录并按配额淘汰旧受管备份，辅助元数据异常不推翻已上线的新服务。
@@ -1333,14 +1375,17 @@ namespace BasaltTray
             RejectReparsePoints(basaltRoot, basaltRoot);
             ManagedBackup backup;
             if (!TryLoadManagedBackup(basaltRoot, backupDir, out backup))
-                throw new InvalidDataException("所选备份目录缺失或清单校验未通过");
+                throw new InvalidDataException(I18n.T("所选备份目录缺失或清单校验未通过",
+                    "Selected backup directory is missing or failed manifest check"));
             if (CompareVersions(backup.ToVersion, currentVersion) != 0)
-                throw new InvalidOperationException("备份目标基线（v" + backup.ToVersion +
-                    "）与当前运行版本（v" + currentVersion + "）不一致，已拒绝跨版本回滚");
+                throw new InvalidOperationException(I18n.T(
+                    "备份目标基线（v" + backup.ToVersion + "）与当前运行版本（v" + currentVersion + "）不一致，已拒绝跨版本回滚",
+                    "Backup baseline (v" + backup.ToVersion + ") does not match running v" + currentVersion + "; cross-version rollback refused"));
 
             string uv = env.FindUvExecutable();
             if (String.IsNullOrEmpty(uv))
-                throw new InvalidOperationException("未找到 uv.exe，无法同步回滚后的 Python 依赖");
+                throw new InvalidOperationException(I18n.T("未找到 uv.exe，无法同步回滚后的 Python 依赖",
+                    "uv.exe not found; cannot sync Python dependencies after rollback"));
 
             string backupFilesDir = Path.Combine(backup.BackupDir, "files");
             RejectReparsePointsInSubtree(basaltRoot, backup.BackupDir);
@@ -1350,7 +1395,7 @@ namespace BasaltTray
                 string savedPath = Path.Combine(backupFilesDir, rel.Replace('/', '\\'));
                 string actualSha = Minisign.Sha256File(savedPath);
                 if (!String.Equals(actualSha, backup.OldHashes[rel], StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("备份原件哈希校验未通过: " + rel);
+                    throw new InvalidDataException(I18n.T("备份原件哈希校验未通过: ", "Backup file SHA-256 mismatch: ") + rel);
             }
 
             var currentTracked = backup.TargetHashes.Count > 0
@@ -1417,26 +1462,32 @@ namespace BasaltTray
                     string engineExe = Path.Combine(basaltRoot, @"bin\basalt.exe");
                     string actualBinVer = env.ReadBinaryVersion(engineExe, basaltRoot);
                     if (String.IsNullOrEmpty(actualBinVer) || CompareVersions(actualBinVer, backup.FromVersion) != 0)
-                        throw new InvalidDataException("回滚后引擎二进制实测版本（" +
-                            (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
-                            "）与备份版本（" + backup.FromVersion + "）不一致");
+                        throw new InvalidDataException(I18n.T(
+                            "回滚后引擎二进制实测版本（" + (String.IsNullOrEmpty(actualBinVer) ? "未知" : actualBinVer) +
+                            "）与备份版本（" + backup.FromVersion + "）不一致",
+                            "Rolled-back engine binary version (" + (String.IsNullOrEmpty(actualBinVer) ? "unknown" : actualBinVer) +
+                            ") does not match backup (" + backup.FromVersion + ")"));
 
-                    env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "回滚 uv sync 依赖同步");
+                    env.RunChecked(uv, "sync --frozen", basaltRoot, 180000,
+                        I18n.T("回滚 uv sync 依赖同步", "Rollback uv sync"));
                     if (File.Exists(configPath))
                     {
-                        env.RunChecked(engineExe, "config check \"" + configPath + "\" --json", basaltRoot, 45000, "回滚后配置兼容性检查");
-                        env.RunChecked(engineExe, "doctor --config \"" + configPath + "\" --json", basaltRoot, 60000, "回滚后运行环境诊断");
+                        env.RunChecked(engineExe, "config check \"" + configPath + "\" --json", basaltRoot, 45000,
+                            I18n.T("回滚后配置兼容性检查", "Post-rollback config check"));
+                        env.RunChecked(engineExe, "doctor --config \"" + configPath + "\" --json", basaltRoot, 60000,
+                            I18n.T("回滚后运行环境诊断", "Post-rollback doctor check"));
                     }
                     else
                     {
-                        env.RunChecked(engineExe, "doctor --json", basaltRoot, 60000, "回滚后运行环境诊断");
+                        env.RunChecked(engineExe, "doctor --json", basaltRoot, 60000,
+                            I18n.T("回滚后运行环境诊断", "Post-rollback doctor check"));
                     }
 
                     if (postVerifyStart != null) postVerifyStart();
                 }
                 catch (Exception failure)
                 {
-                    string recoverNote = "已恢复至原版本 v" + currentVersion;
+                    string recoverNote = I18n.T("已恢复至原版本 v" + currentVersion, "restored original v" + currentVersion);
                     if (touchedTarget)
                     {
                         try
@@ -1460,15 +1511,19 @@ namespace BasaltTray
                             }
                             ClearPycacheSafe(basaltRoot);
                             if (File.Exists(Path.Combine(basaltRoot, "uv.lock")))
-                                env.RunChecked(uv, "sync --frozen", basaltRoot, 180000, "恢复原版本 uv sync");
+                                env.RunChecked(uv, "sync --frozen", basaltRoot, 180000,
+                                    I18n.T("恢复原版本 uv sync", "Restore original uv sync"));
                             if (forwardRestoreRestart != null) forwardRestoreRestart();
                         }
                         catch (Exception recEx)
                         {
-                            recoverNote = "恢复原版本遇到异常（" + recEx.Message + "）";
+                            recoverNote = I18n.T("恢复原版本遇到异常（" + recEx.Message + "）",
+                                "restoring original version encountered an error (" + recEx.Message + ")");
                         }
                     }
-                    throw new InvalidOperationException("回滚失败：" + failure.Message + "；" + recoverNote, failure);
+                    throw new InvalidOperationException(
+                        I18n.T("回滚失败：" + failure.Message + "；" + recoverNote,
+                            "Rollback failed: " + failure.Message + "; " + recoverNote), failure);
                 }
 
                 var restoredTracked = new Dictionary<string, string>(currentTracked, StringComparer.OrdinalIgnoreCase);
@@ -1617,12 +1672,95 @@ namespace BasaltTray
                     status.Phase = status.Candidate != null && status.Candidate.LocalZipPath == null
                         ? UpdatePhase.Available : UpdatePhase.Idle;
                     status.Percent = 0;
-                    status.Message = "已取消更新预备";
+                    status.Message = I18n.T("已取消更新预备", "Update preparation cancelled");
                 }
             }
             if (current != null) current.Cancel();
             var handler = Changed;
             if (handler != null) handler();
+        }
+
+        /// <summary>在用户即时热切换界面语言后，按当前阶段重生成引擎更新面板的摘要文案。</summary>
+        internal void Relocalize()
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                switch (status.Phase)
+                {
+                    case UpdatePhase.Idle:
+                        if (!String.IsNullOrEmpty(status.Message)) { status.Message = ""; changed = true; }
+                        break;
+                    case UpdatePhase.Checking:
+                        status.Message = I18n.T("正在检查官方签名清单…", "Checking official signed release manifest…");
+                        changed = true;
+                        break;
+                    case UpdatePhase.UpToDate:
+                        if (!String.IsNullOrEmpty(status.InstalledVersion))
+                        {
+                            status.Message = I18n.T("当前已是最新版本 v" + status.InstalledVersion,
+                                "Basalt is up to date (v" + status.InstalledVersion + ")");
+                            changed = true;
+                        }
+                        break;
+                    case UpdatePhase.Available:
+                        if (!String.IsNullOrEmpty(status.TargetVersion) && status.TargetBytes > 0)
+                        {
+                            string mib = (status.TargetBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture);
+                            status.Message = I18n.T("发现新版本 v" + status.TargetVersion + "（" + mib + " MiB）",
+                                "New release v" + status.TargetVersion + " available (" + mib + " MiB)");
+                            changed = true;
+                        }
+                        break;
+                    case UpdatePhase.NeedTrustConfirm:
+                        if (!String.IsNullOrEmpty(status.TargetVersion))
+                        {
+                            status.Message = I18n.T(
+                                "同目录未附带 release.json.minisig，确认信任本地 v" + status.TargetVersion + " 归档？",
+                                "No release.json.minisig found alongside zip; trust local v" + status.TargetVersion + " archive?");
+                            changed = true;
+                        }
+                        break;
+                    case UpdatePhase.Preparing:
+                        status.Message = status.Percent > 0
+                            ? I18n.T("正在下载 v" + status.TargetVersion + " · " + status.Percent + "%",
+                                "Downloading v" + status.TargetVersion + " · " + status.Percent + "%")
+                            : I18n.T("正在预检环境并准备 v" + status.TargetVersion + "…",
+                                "Checking environment and preparing v" + status.TargetVersion + "…");
+                        changed = true;
+                        break;
+                    case UpdatePhase.ReadyToApply:
+                        status.Message = I18n.T("v" + status.TargetVersion + " 已验证就绪，等待空闲切换",
+                            "v" + status.TargetVersion + " verified and staged, ready to apply");
+                        changed = true;
+                        break;
+                    case UpdatePhase.Applying:
+                        status.Message = I18n.T("正在停止服务、备份并切换至 v" + status.TargetVersion + "…",
+                            "Stopping service, backing up, and switching to v" + status.TargetVersion + "…");
+                        changed = true;
+                        break;
+                    case UpdatePhase.ConfirmingRollback:
+                        status.Message = I18n.T("确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？",
+                            "Stop service and roll back Basalt to backup v" + status.RollbackVersion + "?");
+                        changed = true;
+                        break;
+                    case UpdatePhase.RollingBack:
+                        status.Message = I18n.T("正在停止服务并回退至备份版本 v" + status.RollbackVersion + "…",
+                            "Stopping service and rolling back to backup v" + status.RollbackVersion + "…");
+                        changed = true;
+                        break;
+                    case UpdatePhase.Succeeded:
+                        status.Message = I18n.T("当前已运行 Basalt v" + status.InstalledVersion,
+                            "Now running Basalt v" + status.InstalledVersion);
+                        changed = true;
+                        break;
+                }
+            }
+            if (changed)
+            {
+                var handler = Changed;
+                if (handler != null) handler();
+            }
         }
 
         /// <summary>
@@ -1645,7 +1783,8 @@ namespace BasaltTray
                 status.Phase = UpdatePhase.ConfirmingRollback;
                 status.TargetVersion = status.RollbackVersion;
                 status.Percent = 0;
-                status.Message = "确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？";
+                status.Message = I18n.T("确认停机并将 Basalt 回退至备份版本 v" + status.RollbackVersion + "？",
+                    "Stop service and roll back Basalt to backup v" + status.RollbackVersion + "?");
                 changed = true;
             }
             if (changed)
@@ -1674,7 +1813,7 @@ namespace BasaltTray
                 if (!String.IsNullOrEmpty(installedVersion)) status.InstalledVersion = installedVersion;
                 status.Phase = UpdatePhase.Checking;
                 status.Percent = 0;
-                status.Message = "正在检查官方签名清单…";
+                status.Message = I18n.T("正在检查官方签名清单…", "Checking official signed release manifest…");
             }
             var notify = Changed;
             if (notify != null) notify();
@@ -1703,7 +1842,8 @@ namespace BasaltTray
                             s.TargetVersion = asset.Version;
                             s.TargetBytes = asset.Size;
                             s.Candidate = null;
-                            s.Message = "当前已是最新版本 v" + current;
+                            s.Message = I18n.T("当前已是最新版本 v" + current,
+                                "Basalt is up to date (v" + current + ")");
                         });
                         return;
                     }
@@ -1712,8 +1852,9 @@ namespace BasaltTray
                         s.TargetVersion = asset.Version;
                         s.TargetBytes = asset.Size;
                         s.Candidate = asset;
-                        s.Message = "发现新版本 v" + asset.Version + "（" +
-                            (asset.Size / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB）";
+                        string mib = (asset.Size / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture);
+                        s.Message = I18n.T("发现新版本 v" + asset.Version + "（" + mib + " MiB）",
+                            "New release v" + asset.Version + " available (" + mib + " MiB)");
                     });
                 }
                 catch (OperationCanceledException) { }
@@ -1721,7 +1862,7 @@ namespace BasaltTray
                 {
                     PublishIfCurrent(myGen, s => {
                         s.Phase = UpdatePhase.Failed;
-                        s.Message = "检查更新失败：" + ex.Message;
+                        s.Message = I18n.T("检查更新失败：", "Update check failed: ") + ex.Message;
                     });
                 }
             });
@@ -1747,7 +1888,7 @@ namespace BasaltTray
                 if (!String.IsNullOrEmpty(installedVersion)) status.InstalledVersion = installedVersion;
                 status.Phase = UpdatePhase.Checking;
                 status.Percent = 0;
-                status.Message = "正在核验本地归档元数据…";
+                status.Message = I18n.T("正在核验本地归档元数据…", "Verifying local archive metadata…");
             }
             var notify = Changed;
             if (notify != null) notify();
@@ -1755,10 +1896,11 @@ namespace BasaltTray
             ThreadPool.QueueUserWorkItem(delegate {
                 try
                 {
-                    if (!File.Exists(zipPath)) throw new FileNotFoundException("找不到指定的本地归档文件");
+                    if (!File.Exists(zipPath))
+                        throw new FileNotFoundException(I18n.T("找不到指定的本地归档文件", "Selected local archive file not found"));
                     var info = new FileInfo(zipPath);
                     if (info.Length <= 0 || info.Length > (1024L << 20))
-                        throw new InvalidDataException("本地归档体积超出允许范围");
+                        throw new InvalidDataException(I18n.T("本地归档体积超出允许范围", "Local archive file size out of allowed bounds"));
                     string folder = Path.GetDirectoryName(zipPath) ?? "";
                     string mfPath = Path.Combine(folder, "release.json");
                     string sigPath = Path.Combine(folder, "release.json.minisig");
@@ -1770,14 +1912,17 @@ namespace BasaltTray
                     if (File.Exists(mfPath) && File.Exists(sigPath))
                     {
                         if (new FileInfo(mfPath).Length > 262144 || new FileInfo(sigPath).Length > 16384)
-                            throw new InvalidDataException("同目录签名清单文件体积超出安全上限");
+                            throw new InvalidDataException(I18n.T("同目录签名清单文件体积超出安全上限",
+                                "Companion manifest or signature file exceeds size limit"));
                         ReleaseAsset signedAsset = ReleaseInstaller.VerifyAndParseManifest(
                             File.ReadAllBytes(mfPath), File.ReadAllText(sigPath, Encoding.UTF8), Minisign.BasaltPublicKey);
                         if (info.Length != signedAsset.Size)
-                            throw new InvalidDataException("本地归档大小与同目录签名清单不一致");
+                            throw new InvalidDataException(I18n.T("本地归档大小与同目录签名清单不一致",
+                                "Local archive size does not match companion signed manifest"));
                         if (!String.IsNullOrEmpty(currentVer) &&
                             ReleaseInstaller.CompareVersions(signedAsset.Version, currentVer) < 0)
-                            throw new InvalidDataException("拒绝降级至旧版本 v" + signedAsset.Version);
+                            throw new InvalidDataException(I18n.T("拒绝降级至旧版本 v" + signedAsset.Version,
+                                "Refused to downgrade to older version v" + signedAsset.Version));
                         signedAsset.LocalZipPath = zipPath;
                         token.ThrowIfCancellationRequested();
 
@@ -1794,7 +1939,8 @@ namespace BasaltTray
                     string version = ReleaseInstaller.ExtractVersionFromArchive(zipPath);
                     if (!String.IsNullOrEmpty(currentVer) &&
                         ReleaseInstaller.CompareVersions(version, currentVer) < 0)
-                        throw new InvalidDataException("拒绝降级至旧版本 v" + version);
+                        throw new InvalidDataException(I18n.T("拒绝降级至旧版本 v" + version,
+                            "Refused to downgrade to older version v" + version));
                     token.ThrowIfCancellationRequested();
 
                     var unsignedAsset = new ReleaseAsset {
@@ -1810,7 +1956,9 @@ namespace BasaltTray
                         s.Candidate = unsignedAsset;
                         s.TargetVersion = version;
                         s.TargetBytes = info.Length;
-                        s.Message = "同目录未附带 release.json.minisig，确认信任本地 v" + version + " 归档？";
+                        s.Message = I18n.T(
+                            "同目录未附带 release.json.minisig，确认信任本地 v" + version + " 归档？",
+                            "No release.json.minisig found alongside zip; trust local v" + version + " archive?");
                     });
                 }
                 catch (OperationCanceledException) { }
@@ -1818,7 +1966,7 @@ namespace BasaltTray
                 {
                     PublishIfCurrent(myGen, s => {
                         s.Phase = UpdatePhase.Failed;
-                        s.Message = "本地归档校验未通过：" + ex.Message;
+                        s.Message = I18n.T("本地归档校验未通过：", "Local archive check failed: ") + ex.Message;
                     });
                 }
             });
@@ -1849,8 +1997,10 @@ namespace BasaltTray
                 status.Phase = UpdatePhase.Preparing;
                 status.Percent = 0;
                 status.Message = candidate.LocalZipPath == null
-                    ? "正在预检环境并下载 v" + candidate.Version + "…"
-                    : "正在校验并解包本地 v" + candidate.Version + "…";
+                    ? I18n.T("正在预检环境并下载 v" + candidate.Version + "…",
+                        "Checking environment and downloading v" + candidate.Version + "…")
+                    : I18n.T("正在校验并解包本地 v" + candidate.Version + "…",
+                        "Verifying and unpacking local v" + candidate.Version + "…");
             }
             var notify = Changed;
             if (notify != null) notify();
@@ -1874,7 +2024,8 @@ namespace BasaltTray
                                 if (s.Phase == UpdatePhase.Preparing)
                                 {
                                     s.Percent = Math.Min(92, pct);
-                                    s.Message = "正在下载 v" + candidate.Version + " · " + pct + "%";
+                                    s.Message = I18n.T("正在下载 v" + candidate.Version + " · " + pct + "%",
+                                        "Downloading v" + candidate.Version + " · " + pct + "%");
                                 }
                             });
                         }, token);
@@ -1883,7 +2034,9 @@ namespace BasaltTray
 
                     PublishIfCurrent(myGen, s => {
                         s.Percent = 95;
-                        s.Message = candidate.Signed ? "正在单句柄核验 SHA-256 并安全解包…" : "正在安全解包至临时目录…";
+                        s.Message = candidate.Signed
+                            ? I18n.T("正在单句柄核验 SHA-256 并安全解包…", "Verifying SHA-256 and extracting safely…")
+                            : I18n.T("正在安全解包至临时目录…", "Extracting archive to staging folder…");
                     });
                     var hashes = ReleaseInstaller.ExtractToStaging(
                         zipTarget, unpackDir, token, candidate.Signed ? candidate.Sha256 : null);
@@ -1892,8 +2045,9 @@ namespace BasaltTray
                     string stageBinVer = env.ReadBinaryVersion(stageEngine, unpackDir);
                     if (!String.IsNullOrEmpty(stageBinVer) &&
                         ReleaseInstaller.CompareVersions(stageBinVer, candidate.Version) != 0)
-                        throw new InvalidDataException("归档内引擎二进制实测版本（" + stageBinVer +
-                            "）与声明版本（" + candidate.Version + "）不一致");
+                        throw new InvalidDataException(I18n.T(
+                            "归档内引擎二进制实测版本（" + stageBinVer + "）与声明版本（" + candidate.Version + "）不一致",
+                            "Bundled engine binary version (" + stageBinVer + ") does not match declared (" + candidate.Version + ")"));
 
                     if (candidate.LocalZipPath == null && File.Exists(zipTarget))
                         try { File.Delete(zipTarget); } catch (IOException) { }
@@ -1908,7 +2062,8 @@ namespace BasaltTray
                             status.Phase = UpdatePhase.ReadyToApply;
                             status.Percent = 100;
                             status.StagedDir = unpackDir;
-                            status.Message = "v" + candidate.Version + " 已验证就绪，等待空闲切换";
+                            status.Message = I18n.T("v" + candidate.Version + " 已验证就绪，等待空闲切换",
+                                "v" + candidate.Version + " verified and staged, ready to apply");
                             committed = true;
                         }
                     }
@@ -1954,7 +2109,8 @@ namespace BasaltTray
         {
             Publish(s => {
                 s.Phase = UpdatePhase.Applying;
-                s.Message = "正在停止服务、备份并切换至 v" + s.TargetVersion + "…";
+                s.Message = I18n.T("正在停止服务、备份并切换至 v" + s.TargetVersion + "…",
+                    "Stopping service, backing up, and switching to v" + s.TargetVersion + "…");
             });
         }
 
@@ -1964,7 +2120,8 @@ namespace BasaltTray
                 if (s.Phase == UpdatePhase.Applying || s.Phase == UpdatePhase.ReadyToApply)
                 {
                     s.Phase = UpdatePhase.ReadyToApply;
-                    s.Message = "v" + s.TargetVersion + " 已就绪，" + reason;
+                    s.Message = I18n.T("v" + s.TargetVersion + " 已就绪，" + reason,
+                        "v" + s.TargetVersion + " staged: " + reason);
                 }
             });
         }
@@ -1980,7 +2137,8 @@ namespace BasaltTray
                 status.Phase = UpdatePhase.Succeeded;
                 status.StagedDir = null;
                 status.Candidate = null;
-                status.Message = "已成功升级至 Basalt v" + newVersion;
+                status.Message = I18n.T("已成功升级至 Basalt v" + newVersion,
+                    "Successfully upgraded to Basalt v" + newVersion);
                 RefreshRollbackCandidateLocked();
             }
             var handler = Changed;
@@ -1992,7 +2150,8 @@ namespace BasaltTray
             Publish(s => {
                 s.Phase = UpdatePhase.RollingBack;
                 s.Percent = 100;
-                s.Message = "正在停止服务并回退至备份版本 v" + s.RollbackVersion + "…";
+                status.Message = I18n.T("正在停止服务并回退至备份版本 v" + s.RollbackVersion + "…",
+                    "Stopping service and rolling back to backup v" + s.RollbackVersion + "…");
             });
         }
 
@@ -2003,7 +2162,8 @@ namespace BasaltTray
                 {
                     s.Phase = UpdatePhase.ConfirmingRollback;
                     s.Percent = 0;
-                    s.Message = "回滚至 v" + s.RollbackVersion + " 暂缓：" + reason;
+                    s.Message = I18n.T("回滚至 v" + s.RollbackVersion + " 暂缓：" + reason,
+                        "Rollback to v" + s.RollbackVersion + " deferred: " + reason);
                 }
             });
         }
@@ -2018,7 +2178,8 @@ namespace BasaltTray
                 status.TargetVersion = restoredVersion;
                 status.Phase = UpdatePhase.Succeeded;
                 status.Percent = 0;
-                status.Message = "已回退至备份版本 Basalt v" + restoredVersion;
+                status.Message = I18n.T("已回退至备份版本 Basalt v" + restoredVersion,
+                    "Rolled back to backup Basalt v" + restoredVersion);
                 RefreshRollbackCandidateLocked();
             }
             var handler = Changed;

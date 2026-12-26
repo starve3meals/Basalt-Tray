@@ -87,7 +87,7 @@ namespace BasaltTray
                 }
                 finally { if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory); }
             }
-            throw new InvalidDataException("无法确认本机监听进程");
+            throw new InvalidDataException(I18n.T("无法确认本机监听进程", "Could not verify local listening process"));
         }
 
         /// <summary>
@@ -288,10 +288,12 @@ namespace BasaltTray
             {
                 string stamp = p.Id + "-" + p.StartTime.ToUniversalTime().Ticks;
                 if (!String.IsNullOrEmpty(requiredStamp) && !String.Equals(stamp, requiredStamp, StringComparison.Ordinal))
-                    throw new InvalidOperationException("管理端口与主服务进程不一致");
+                    throw new InvalidOperationException(I18n.T("管理端口与主服务进程不一致",
+                        "Web management port belongs to a different process"));
                 if (cached != stamp)
                 {
-                    if (!HasLauncher(p)) throw new InvalidDataException("端口被其他程序占用");
+                    if (!HasLauncher(p))
+                        throw new InvalidDataException(I18n.T("端口被其他程序占用", "Port is occupied by another application"));
                     cached = stamp;
                 }
                 return stamp;
@@ -402,7 +404,8 @@ namespace BasaltTray
             string clean = StripLineComments(text);
             var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             var cfg = serializer.Deserialize<Dictionary<string, object>>(clean);
-            if (cfg == null) throw new InvalidDataException("配置文件为空或格式无效");
+            if (cfg == null)
+                throw new InvalidDataException(I18n.T("配置文件为空或格式无效", "Config file is empty or malformed"));
             return cfg;
         }
 
@@ -454,7 +457,7 @@ namespace BasaltTray
             bool openSet = openRaw is bool ? (bool)openRaw : openRaw != null && !String.IsNullOrEmpty(openRaw.ToString());
             if (host != "127.0.0.1" || !TryReadIntOption(ConfigOption(server, "port"), out port) ||
                 port != Paths.Port || openSet)
-                throw new InvalidDataException("监听或网页配置已变更");
+                throw new InvalidDataException(I18n.T("监听或网页配置已变更", "Server listen or web config changed"));
 
             object webHostRaw = ConfigOption(server, "web-host");
             object webPortRaw = ConfigOption(server, "web-port");
@@ -462,12 +465,12 @@ namespace BasaltTray
             {
                 string webHost = webHostRaw as string;
                 if (webHost != "127.0.0.1" || webPortRaw == null)
-                    throw new InvalidDataException("监听或网页配置已变更");
+                    throw new InvalidDataException(I18n.T("监听或网页配置已变更", "Server listen or web config changed"));
             }
             if (webPortRaw == null) return Paths.Port;
             int webPort;
             if (!TryReadIntOption(webPortRaw, out webPort) || webPort <= 0 || webPort > 65535 || webPort == Paths.Port)
-                throw new InvalidDataException("监听或网页配置已变更");
+                throw new InvalidDataException(I18n.T("监听或网页配置已变更", "Server listen or web config changed"));
             return webPort;
         }
 
@@ -590,22 +593,25 @@ namespace BasaltTray
             {
                 case 401:
                 case 403:
-                    prefix = "本地服务鉴权未通过";
+                    prefix = I18n.T("本地服务鉴权未通过", "Local service authentication failed");
                     break;
                 case 409:
-                    prefix = "服务当前状态冲突";
+                    prefix = I18n.T("服务当前状态冲突", "Service state conflict");
                     break;
                 case 429:
-                    prefix = "服务请求队列已满";
+                    prefix = I18n.T("服务请求队列已满", "Service request queue is full");
                     break;
                 case 503:
-                    prefix = "服务暂未就绪或资源不足";
+                    prefix = I18n.T("服务暂未就绪或资源不足", "Service not ready or insufficient resources");
                     break;
                 default:
-                    prefix = "本地服务拒绝操作（HTTP " + statusCode.ToString(Inv) + "）";
+                    prefix = I18n.IsEnglish
+                        ? "Local service rejected action (HTTP " + statusCode.ToString(Inv) + ")"
+                        : "本地服务拒绝操作（HTTP " + statusCode.ToString(Inv) + "）";
                     break;
             }
-            return String.IsNullOrEmpty(serverMsg) ? prefix : prefix + "：" + serverMsg;
+            string sep = I18n.IsEnglish ? ": " : "：";
+            return String.IsNullOrEmpty(serverMsg) ? prefix : prefix + sep + serverMsg;
         }
 
         // 只接受本机服务的有界定长 JSON；不使用系统代理、跳转或远程地址。
@@ -618,7 +624,8 @@ namespace BasaltTray
                 do
                 {
                     int c = stream.ReadByte();
-                    if (c < 0 || head.Length >= 16384) throw new InvalidDataException("响应头异常");
+                    if (c < 0 || head.Length >= 16384)
+                        throw new InvalidDataException(I18n.T("响应头异常", "Malformed HTTP response header"));
                     head.WriteByte((byte)c);
                     tail = (tail << 8) | c;
                 } while (tail != 0x0d0a0d0a);
@@ -627,9 +634,9 @@ namespace BasaltTray
             string[] lines = header.Split(new[] {"\r\n"}, StringSplitOptions.None);
             int statusCode;
             if (!TryParseHttpStatus(lines[0], out statusCode))
-                throw new InvalidDataException("响应状态行异常");
+                throw new InvalidDataException(I18n.T("响应状态行异常", "Malformed HTTP status line"));
             if (statusCode >= 300 && statusCode < 400)
-                throw new InvalidDataException("拒绝重定向响应");
+                throw new InvalidDataException(I18n.T("拒绝重定向响应", "HTTP redirect response rejected"));
             int length = -1;
             bool chunked = false;
             foreach (string line in lines)
@@ -639,7 +646,7 @@ namespace BasaltTray
                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 {
                     if (length != -1 || !int.TryParse(line.Substring(15).Trim(), NumberStyles.None, Inv, out length))
-                        throw new InvalidDataException("响应长度异常");
+                        throw new InvalidDataException(I18n.T("响应长度异常", "Invalid HTTP Content-Length"));
                 }
             }
             if (statusCode != 200)
@@ -659,8 +666,9 @@ namespace BasaltTray
                 }
                 throw new BasaltApiException(statusCode, detail, FormatHttpErrorMessage(statusCode, detail));
             }
-            if (chunked) throw new InvalidDataException("响应分帧异常");
-            if (length <= 0 || length > 1048576) throw new InvalidDataException("响应过大或为空");
+            if (chunked) throw new InvalidDataException(I18n.T("响应分帧异常", "Chunked transfer encoding not supported"));
+            if (length <= 0 || length > 1048576)
+                throw new InvalidDataException(I18n.T("响应过大或为空", "HTTP response is empty or oversized"));
             byte[] buffer = new byte[length];
             for (int at = 0; at < length;)
             {
@@ -669,7 +677,7 @@ namespace BasaltTray
                 at += n;
             }
             var result = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Utf8.GetString(buffer));
-            if (result == null) throw new InvalidDataException("空响应");
+            if (result == null) throw new InvalidDataException(I18n.T("空响应", "Empty JSON response"));
             return result;
         }
 
@@ -698,7 +706,7 @@ namespace BasaltTray
                 stamp = verifyPeer(client, targetPort);
                 if (post && (String.IsNullOrEmpty(expectedInstance) ||
                     !expectedInstance.StartsWith(stamp + "-", StringComparison.Ordinal)))
-                    throw new InvalidOperationException("服务已更换");
+                    throw new InvalidOperationException(I18n.T("服务已更换", "Service instance changed"));
                 string apiKey = resolveApiKey != null ? SanitizeHeaderToken(resolveApiKey()) : "";
                 string authHeader = String.IsNullOrEmpty(apiKey) ? "" : "Authorization: Bearer " + apiKey + "\r\n";
                 string request = (post ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: 127.0.0.1:" +
@@ -818,7 +826,7 @@ namespace BasaltTray
             if (String.IsNullOrWhiteSpace(id) || id!=id.Trim() || id.Length>512 || id.Any(Char.IsControl) ||
                 id=="tray-follow" || created<=0 ||
                 (state!="loaded" && state!="unloaded" && state!="failed" && state!="starting" && state!="loading"))
-                throw new InvalidDataException("无效的模型记录");
+                throw new InvalidDataException(I18n.T("无效的模型记录", "Invalid model entry in status payload"));
             var modes = Value(Block(row,"architecture"),"input_modalities") as System.Collections.IList;
             long context = Number(row,"context_length");
             if (context<=0) context = Number(Block(row,"meta"),"n_ctx");
@@ -861,7 +869,7 @@ namespace BasaltTray
                 !(Value(info, "loaded") is bool) ||
                 (info.ContainsKey("loading") ? !(info["loading"] is bool) : !info.ContainsKey("models")) ||
                 Value(activity, "in_flight") == null || String.IsNullOrWhiteSpace(stamp))
-                throw new InvalidDataException("无法识别服务状态");
+                throw new InvalidDataException(I18n.T("无法识别服务状态", "Unrecognized service status payload"));
             var startup = Block(info, "startup");
             var vision = Block(info, "vision");
             string visionErr = "";
@@ -890,7 +898,7 @@ namespace BasaltTray
             if (info.ContainsKey("models"))
             {
                 var rows = Value(info,"models") as System.Collections.IList;
-                if (rows==null) throw new InvalidDataException("模型列表无效");
+                if (rows==null) throw new InvalidDataException(I18n.T("模型列表无效", "Invalid models array in status payload"));
                 var failures = ParseStartupFailures(startup);
                 result.SetModels(stamp, rows.Cast<object>().Select(r => ParseModel(r, failures)).ToArray(),
                     info.ContainsKey("loaded_models"));
@@ -1225,7 +1233,8 @@ namespace BasaltTray
         {
             string stamp;
             var r = Call("/pause", "{\"unload\":true}", expected.Instance, out stamp);
-            if ((string)Value(r,"status") != "paused") throw new InvalidDataException("无法确认暂停");
+            if ((string)Value(r,"status") != "paused")
+                throw new InvalidDataException(I18n.T("无法确认暂停", "Could not confirm service pause"));
             return (string)Value(r,"unload");
         }
 
@@ -1234,25 +1243,28 @@ namespace BasaltTray
         {
             string stamp;
             var r = Call("/wake", "{}", expected.Instance, out stamp);
-            if ((string)Value(r,"status") != "awake") throw new InvalidDataException("恢复尚未完成");
+            if ((string)Value(r,"status") != "awake")
+                throw new InvalidDataException(I18n.T("恢复尚未完成", "Service wakeup not yet completed"));
         }
 
         /// <summary>让引擎将已确认的模型加载到显存。目标必须在最新目录内，协议异常时不重复提交。</summary>
         public void Load(Snapshot expected, string id)
         {
-            if (!expected.CanChoose(id)) throw new InvalidOperationException("当前无法加载该模型");
+            if (!expected.CanChoose(id))
+                throw new InvalidOperationException(I18n.T("当前无法加载该模型", "Cannot load the selected model right now"));
             string stamp;
             var json = new JavaScriptSerializer().Serialize(new { model = id });
             var reply = Call("/v1/load", json, expected.Instance, out stamp);
             if ((string)Value(reply,"status")!="loaded" || (string)Value(reply,"model")!=id || !Flag(reply,"loaded"))
-                throw new InvalidDataException("没有收到目标模型加载回执");
+                throw new InvalidDataException(I18n.T("没有收到目标模型加载回执", "Did not receive model load acknowledgment"));
         }
 
         /// <summary>通过引擎卸载接口释放当前模型，保持后续请求可按需加载。</summary>
         public void Unload(Snapshot expected)
         {
             string stamp;
-            if (String.IsNullOrEmpty(expected.Model)) throw new InvalidDataException("缺少当前模型");
+            if (String.IsNullOrEmpty(expected.Model))
+                throw new InvalidDataException(I18n.T("缺少当前模型", "No active model specified for unload"));
             var json = new JavaScriptSerializer().Serialize(new { model = expected.Model });
             Call("/v1/unload", json, expected.Instance, out stamp);
         }
@@ -1309,10 +1321,11 @@ namespace BasaltTray
                 }
                 string stamp = peer.Verify(probe);
                 if (!expected.Instance.StartsWith(stamp + "-", StringComparison.Ordinal))
-                    throw new InvalidOperationException("服务已更换");
+                    throw new InvalidOperationException(I18n.T("服务已更换", "Service instance changed"));
                 chain = peer.Lineage;
             }
-            if (chain.Length == 0) throw new InvalidDataException("缺少已核验的服务进程链");
+            if (chain.Length == 0)
+                throw new InvalidDataException(I18n.T("缺少已核验的服务进程链", "Missing verified service process lineage"));
 
             // 若调用方尚未预先排空，停止前先通过 /pause 拒绝新请求并优雅归还显存；仅对原本未暂停的服务在遇忙时 /wake 撤销。
             if (!expected.Paused || expected.Loaded)
@@ -1323,8 +1336,10 @@ namespace BasaltTray
                 {
                     if (wasUnpaused) Resume(expected);
                     throw unloadResult == "busy"
-                        ? (Exception)new InvalidOperationException("当前有推理任务未排空，已取消停止")
-                        : new InvalidDataException("停止服务前未能确认显存卸载状态");
+                        ? (Exception)new InvalidOperationException(I18n.T("当前有推理任务未排空，已取消停止",
+                            "Active inference request in progress; stop cancelled"))
+                        : new InvalidDataException(I18n.T("停止服务前未能确认显存卸载状态",
+                            "Could not confirm VRAM unload before stopping service"));
                 }
             }
 
@@ -1384,7 +1399,8 @@ namespace BasaltTray
                 if (!Read().Online) break;
                 Thread.Sleep(120);
             }
-            if (Read().Online) throw new IOException("本地服务端口未能及时释放");
+            if (Read().Online)
+                throw new IOException(I18n.T("本地服务端口未能及时释放", "Local service port was not released in time"));
             ReleaseInstaller.WaitBinariesUnlocked(Paths.Root, 6000);
         }
 
@@ -1396,9 +1412,9 @@ namespace BasaltTray
             {
                 bool stopped = exited(150);
                 if (online()) return;
-                if (stopped) throw new IOException("引擎已退出");
+                if (stopped) throw new IOException(I18n.T("引擎已退出", "Engine process exited unexpectedly"));
             }
-            throw new TimeoutException("引擎未及时开始监听");
+            throw new TimeoutException(I18n.T("引擎未及时开始监听", "Engine did not start listening in time"));
         }
 
         /// <summary>核对配置，后台启动本机服务并确认监听。启动失败或超时会报告异常。</summary>

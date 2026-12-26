@@ -16,6 +16,7 @@ namespace BasaltTray
         internal int Port = Paths.DefaultPort;
         internal string Handoff = Paths.DefaultHandoff;
         internal string GpuLock = Paths.DefaultGpuLock;
+        internal string Language = "";
     }
 
     // 基线与运行实例分离，私有配置、会话和提示词均不进入托盘。
@@ -36,6 +37,7 @@ namespace BasaltTray
         internal static readonly string BaseUrl;
         internal static readonly string Handoff;
         internal static readonly string GpuLock;
+        internal static readonly string ConfiguredLanguage;
 
         static Paths()
         {
@@ -61,6 +63,7 @@ namespace BasaltTray
             BaseUrl = "http://127.0.0.1:" + Port.ToString(CultureInfo.InvariantCulture) + "/";
             Handoff = resolved.Handoff;
             GpuLock = resolved.GpuLock;
+            ConfiguredLanguage = resolved.Language;
         }
 
         /// <summary>
@@ -155,6 +158,10 @@ namespace BasaltTray
                     object lockVal;
                     if (doc.TryGetValue("gpuLockName", out lockVal) && IsValidLocalMutexName(lockVal as string))
                         settings.GpuLock = (lockVal as string).Trim();
+                    object langVal;
+                    UiLanguage parsedLang;
+                    if (doc.TryGetValue("language", out langVal) && I18n.TryParseLanguage(langVal as string, out parsedLang))
+                        settings.Language = I18n.Code(parsedLang);
                 }
                 catch (Exception) { }
             }
@@ -311,9 +318,27 @@ namespace BasaltTray
         private const int MaxOwnerBytes = 8192;
         private string OwnerPath { get { return Path.Combine(directory, "pause.json"); } }
         private string IdlePath { get { return Path.Combine(directory, "idle-minutes.txt"); } }
+        private string LanguagePath { get { return Path.Combine(directory, "language.txt"); } }
 
         internal LocalStore(string path) { directory = path; }
         internal string DirectoryPath { get { return directory; } }
+
+        /// <summary>读取用户手动保存的界面语言偏好；未设置或无效时返回空。</summary>
+        internal UiLanguage? SavedLanguage
+        {
+            get
+            {
+                string raw = I18n.TryReadLanguageFile(LanguagePath);
+                UiLanguage lang;
+                return I18n.TryParseLanguage(raw, out lang) ? (UiLanguage?)lang : null;
+            }
+        }
+
+        /// <summary>原子持久化用户选择的界面语言偏好。</summary>
+        internal void SaveLanguage(UiLanguage language)
+        {
+            Save(LanguagePath, I18n.Code(language));
+        }
 
         internal int Minutes
         {
@@ -335,10 +360,11 @@ namespace BasaltTray
             get
             {
                 if (!File.Exists(OwnerPath)) return null;
-                if (new FileInfo(OwnerPath).Length > MaxOwnerBytes) throw new InvalidDataException("暂停标记异常");
+                if (new FileInfo(OwnerPath).Length > MaxOwnerBytes)
+                    throw new InvalidDataException(I18n.T("暂停标记异常", "Corrupted local pause receipt"));
                 var result = new JavaScriptSerializer().Deserialize<Claim>(File.ReadAllText(OwnerPath));
                 if (result == null || String.IsNullOrWhiteSpace(result.Instance) || result.Since <= 0)
-                    throw new InvalidDataException("暂停标记不完整");
+                    throw new InvalidDataException(I18n.T("暂停标记不完整", "Incomplete local pause receipt"));
                 return result;
             }
             set
@@ -351,7 +377,7 @@ namespace BasaltTray
                 {
                     string record = new JavaScriptSerializer().Serialize(value);
                     if (System.Text.Encoding.UTF8.GetByteCount(record) > MaxOwnerBytes)
-                        throw new InvalidDataException("暂停标记过长");
+                        throw new InvalidDataException(I18n.T("暂停标记过长", "Local pause receipt exceeds size limit"));
                     Save(OwnerPath, record);
                 }
             }
@@ -475,7 +501,8 @@ namespace BasaltTray
         private View Shared(Snapshot s)
         {
             AttachKnownVersion(s);
-            return new View(Mode.Handoff, ActionKind.None, s, "ComfyUI 正在接管显卡，等待交接完成");
+            return new View(Mode.Handoff, ActionKind.None, s,
+                I18n.T("ComfyUI 正在接管显卡，等待交接完成", "GPU reserved by ComfyUI, waiting for handoff"));
         }
 
         private void AttachKnownVersion(Snapshot s)
@@ -496,47 +523,96 @@ namespace BasaltTray
             AttachKnownVersion(s);
             if (!s.Online)
                 return now < nextStart
-                    ? new View(Mode.Starting, ActionKind.None, s, "正在启动本地服务…")
-                    : new View(Mode.Offline, ActionKind.Start, s, "服务未运行，可手动启动");
+                    ? new View(Mode.Starting, ActionKind.None, s,
+                        I18n.T("正在启动本地服务…", "Starting local service…"))
+                    : new View(Mode.Offline, ActionKind.Start, s,
+                        I18n.T("服务未运行，可手动启动", "Service is offline, click Start to launch"));
             nextStart = 0;
             if (s.Held || (s.Paused && owner == null))
             {
                 bool canTakeOver = !s.Busy && !s.Loading && !s.Starting;
                 return new View(Mode.External, canTakeOver ? ActionKind.Resume : ActionKind.None, s,
-                    canTakeOver ? "由其他程序暂停，可手动确认恢复" : "外部程序正在操作模型，请稍候");
+                    canTakeOver
+                        ? I18n.T("由其他程序暂停，可手动确认恢复", "Paused externally, confirm to take over")
+                        : I18n.T("外部程序正在操作模型，请稍候", "Another app is operating the model, please wait"));
             }
             if (s.Paused)
             {
                 if (!s.Loaded && !s.Active)
                 {
-                    if (owner.Pending || owner.CheckAt > 0)
-                        return new View(Mode.Draining, ActionKind.None, s, "模型已卸载，正在确认释放量");
-                    var paused = new View(Mode.Paused, ActionKind.Resume, s, "模型已卸载") { Receipt = owner };
+                    if (owner == null || owner.Pending || owner.CheckAt > 0)
+                        return new View(Mode.Draining, ActionKind.None, s,
+                            I18n.T("模型已卸载，正在确认释放量", "Model unloaded, verifying freed VRAM"));
+                    var paused = new View(Mode.Paused, ActionKind.Resume, s,
+                        I18n.T("模型已卸载", "Model unloaded")) { Receipt = owner };
                     if (paused.ReleasedMiB >= 1024)
-                        paused.Detail = "已释放约 " + (paused.ReleasedMiB / 1024.0).ToString("0.0") + " GiB";
-                    if (owner.After > 512) paused.Detail = "模型已卸载，仍占用部分显存";
+                    {
+                        string gib = (paused.ReleasedMiB / 1024.0).ToString("0.0", CultureInfo.InvariantCulture);
+                        paused.Detail = I18n.IsEnglish
+                            ? "Freed ~" + gib + " GiB of VRAM"
+                            : "已释放约 " + gib + " GiB";
+                    }
+                    if (owner.After > 512)
+                        paused.Detail = I18n.T("模型已卸载，仍占用部分显存", "Model unloaded, residual VRAM still in use");
                     return paused;
                 }
-                bool timeout = owner.Attempts >= 5;
+                bool timeout = owner != null && owner.Attempts >= 5;
                 return new View(Mode.Draining, timeout && !s.Active ? ActionKind.Finish : ActionKind.None,
-                    s, s.Active ? "等待当前任务完成后释放显存" :
-                    (timeout ? "仍有模型占用，请重试释放" : "正在卸载模型并释放显存"));
+                    s, s.Active
+                        ? I18n.T("等待当前任务完成后释放显存", "Waiting for active request before freeing VRAM")
+                        : (timeout
+                            ? I18n.T("仍有模型占用，请重试释放", "VRAM still held, click to retry release")
+                            : I18n.T("正在卸载模型并释放显存", "Unloading model and freeing VRAM")));
             }
-            if (s.Starting) return new View(Mode.Starting, ActionKind.None, s, "正在检查本地模型…");
+            if (s.Starting)
+                return new View(Mode.Starting, ActionKind.None, s,
+                    I18n.T("正在检查本地模型…", "Checking local models…"));
             if (s.Active)
                 return new View(Mode.Busy, ActionKind.Pause, s,
-                    s.Loading ? "正在加载模型，请稍候" : "正在推理，暂停会等待本轮完成");
-            if (!s.Loaded) return new View(Mode.Cold, ActionKind.Pause, s, "模型未加载，下次请求时自动加载");
+                    s.Loading
+                        ? I18n.T("正在加载模型，请稍候", "Loading model, please wait")
+                        : I18n.T("正在推理，暂停会等待本轮完成", "Generating, pause will wait for current turn"));
+            if (!s.Loaded)
+                return new View(Mode.Cold, ActionKind.Pause, s,
+                    I18n.T("模型未加载，下次请求时自动加载", "Standby · loads on next request"));
             int minutes = store.Minutes;
             long elapsed = Math.Max(0, now - LastEvent(s));
-            string detail = "模型已加载 · 不自动卸载";
+            string detail = I18n.T("模型已加载 · 不自动卸载", "Model resident · auto-unload off");
             if (minutes > 0)
             {
                 long left = Math.Max(0, minutes * 60L - elapsed);
-                detail = left == 0 ? "模型已就绪，等待空闲检查" :
-                    "约 " + ((left + 59) / 60) + " 分钟后自动卸载";
+                long minsLeft = (left + 59) / 60;
+                detail = left == 0
+                    ? I18n.T("模型已就绪，等待空闲检查", "Model ready, awaiting idle check")
+                    : (I18n.IsEnglish
+                        ? "Auto-unloads in ~" + minsLeft.ToString(CultureInfo.InvariantCulture) + " min"
+                        : "约 " + minsLeft.ToString(CultureInfo.InvariantCulture) + " 分钟后自动卸载");
             }
             return new View(Mode.Ready, ActionKind.Pause, s, detail);
+        }
+
+        /// <summary>
+        /// 基于已有快照无网络 I/O 即时重算当前语言的视图文案，消除顶栏热切换语言后的旧语种残留。
+        /// </summary>
+        internal View RelocalizeView(View previous)
+        {
+            if (previous == null)
+                return new View(Mode.Starting, ActionKind.None, null,
+                    I18n.T("正在核对服务状态…", "Checking service status…"));
+            if (previous.Mode == Mode.Fault)
+                return previous;
+            if (previous.Mode == Mode.Handoff)
+                return Shared(previous.Data);
+            if (!previous.Data.Online && previous.Mode == Mode.Starting && String.IsNullOrEmpty(previous.Data.EngineVersion))
+                return new View(Mode.Starting, ActionKind.None, previous.Data,
+                    I18n.T("正在核对服务状态…", "Checking service status…"));
+            Claim receipt = previous.Receipt;
+            if (receipt == null && previous.Data.Paused && !previous.Data.Held)
+            {
+                try { receipt = store.Owner; }
+                catch (Exception) { receipt = null; }
+            }
+            return State(previous.Data, seconds(), receipt);
         }
 
         private long LastEvent(Snapshot s)
@@ -635,7 +711,8 @@ namespace BasaltTray
                     // 最终核验前可能又有请求换入其他模型。保留真实状态和控制入口，不能据此提交首选。
                     if (after.Instance!=fresh.Instance || after.Active || after.Paused)
                         return State(after,seconds(),null);
-                    return View.Error("未确认目标模型就绪，已保留原来的选择");
+                    return View.Error(I18n.T("未确认目标模型就绪，已保留原来的选择",
+                        "Target model readiness not confirmed; kept previous selection"));
                 }
                 store.SyncModels(after,target);
                 long now = seconds();
@@ -658,7 +735,8 @@ namespace BasaltTray
                 if (!paused.Online) return paused;
                 if (paused.Instance != fresh.Instance || !paused.Paused || paused.Loaded ||
                     paused.Busy || paused.Loading || paused.Starting || (!fresh.Held && paused.Held))
-                    throw new InvalidOperationException("停服排空期间服务状态发生变化，已取消停止");
+                    throw new InvalidOperationException(I18n.T("停服排空期间服务状态发生变化，已取消停止",
+                        "Service state changed while draining; stop cancelled"));
                 return paused;
             }
             if (wasUnpaused)
@@ -694,9 +772,12 @@ namespace BasaltTray
             }
             if (res == "busy")
                 throw new InvalidOperationException(wasUnpaused
-                    ? "刚刚有新推理请求进入，已保持服务继续运行，请稍后重试"
-                    : "外部暂停的服务仍有任务未排空，已取消停止");
-            throw new InvalidDataException("停止服务前未能确认显存卸载状态");
+                    ? I18n.T("刚刚有新推理请求进入，已保持服务继续运行，请稍后重试",
+                        "A new inference request just arrived; kept service running, please retry later")
+                    : I18n.T("外部暂停的服务仍有任务未排空，已取消停止",
+                        "Externally paused service still has active work; stop cancelled"));
+            throw new InvalidDataException(I18n.T("停止服务前未能确认显存卸载状态",
+                "Could not confirm VRAM unload before stopping service"));
         }
 
         private View StopOrRestart(View clicked, Snapshot first, View current)
@@ -757,7 +838,8 @@ namespace BasaltTray
             wasShared = guard.Reserved;
             if (wasShared)
             {
-                deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可点击应用更新",
+                    "GPU is reserved by ComfyUI; apply update after handoff finishes");
                 return Shared(first);
             }
 
@@ -766,7 +848,8 @@ namespace BasaltTray
                 if (held == null || guard.Reserved)
                 {
                     wasShared = true;
-                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                    deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可点击应用更新",
+                        "GPU is reserved by ComfyUI; apply update after handoff finishes");
                     return Shared(first);
                 }
                 Snapshot fresh = api.Read();
@@ -775,7 +858,8 @@ namespace BasaltTray
                 Observe(fresh, now);
                 if (guard.Reserved)
                 {
-                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可点击应用更新";
+                    deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可点击应用更新",
+                        "GPU is reserved by ComfyUI; apply update after handoff finishes");
                     return Shared(fresh);
                 }
                 Claim owner = Reconcile(fresh, now);
@@ -783,8 +867,10 @@ namespace BasaltTray
                 if (!current.CanApplyUpdate)
                 {
                     deferredReason = current.Mode == Mode.External
-                        ? "请先恢复或停止外部暂停的服务后再应用更新"
-                        : "当前有推理或加载任务进行中，完成后可点击应用更新";
+                        ? I18n.T("请先恢复或停止外部暂停的服务后再应用更新",
+                            "Resume or stop the externally paused service before applying update")
+                        : I18n.T("当前有推理或加载任务进行中，完成后可点击应用更新",
+                            "Inference or model load in progress; apply update when finished");
                     return current;
                 }
 
@@ -792,12 +878,15 @@ namespace BasaltTray
                 string fromVersion = !String.IsNullOrEmpty(fresh.EngineVersion)
                     ? fresh.EngineVersion : api.InstalledVersion();
                 if (String.IsNullOrEmpty(fromVersion))
-                    throw new InvalidOperationException("无法核实当前已安装的 Basalt 版本，已阻止自动替换");
+                    throw new InvalidOperationException(I18n.T("无法核实当前已安装的 Basalt 版本，已阻止自动替换",
+                        "Could not verify installed Basalt version; aborted automatic replacement"));
                 int cmp = ReleaseInstaller.CompareVersions(toVersion, fromVersion);
                 if (allowSameVersion ? cmp < 0 : cmp <= 0)
                     throw new InvalidOperationException(cmp < 0
-                        ? "拒绝从当前版本 v" + fromVersion + " 降级至 v" + toVersion
-                        : "当前运行版本已是 v" + fromVersion + "，无需重复升级");
+                        ? I18n.T("拒绝从当前版本 v" + fromVersion + " 降级至 v" + toVersion,
+                            "Refused to downgrade from v" + fromVersion + " to v" + toVersion)
+                        : I18n.T("当前运行版本已是 v" + fromVersion + "，无需重复升级",
+                            "Already running v" + fromVersion + "; no upgrade needed"));
                 store.VerifyWritable();
                 ReleaseInstaller.PreflightEnvironment(env, basaltRoot, minDriver);
 
@@ -813,16 +902,18 @@ namespace BasaltTray
 
                 Action restorePauseIfNeeded = () => {
                     Snapshot started = api.Read();
-                    if (!started.Online) throw new IOException("启动后未检测到在线服务");
+                    if (!started.Online)
+                        throw new IOException(I18n.T("启动后未检测到在线服务", "Service did not come online after launch"));
                     if (keepPaused)
                     {
                         string res = api.Pause(started);
                         if (res != "unloaded" && res != "not loaded" && res != "busy")
-                            throw new InvalidDataException("恢复暂停状态未确认");
+                            throw new InvalidDataException(I18n.T("恢复暂停状态未确认", "Failed to confirm restored pause state"));
                         Snapshot pausedAck = api.Read();
                         if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
                             !pausedAck.Paused || pausedAck.Held)
-                            throw new InvalidDataException("暂停回执与新启动实例不一致");
+                            throw new InvalidDataException(I18n.T("暂停回执与新启动实例不一致",
+                                "Pause receipt did not match newly started instance"));
                         store.Owner = new Claim {
                             Instance = pausedAck.Instance,
                             Since = seconds(),
@@ -865,11 +956,14 @@ namespace BasaltTray
                             try { api.Start(); }
                             finally { nextStart = 0; }
                             Snapshot verify = api.Read();
-                            if (!verify.Online) throw new IOException("新版 Basalt 启动后未上线");
+                            if (!verify.Online)
+                                throw new IOException(I18n.T("新版 Basalt 启动后未上线",
+                                    "Upgraded Basalt did not come online after launch"));
                             if (!String.IsNullOrEmpty(verify.EngineVersion) &&
                                 ReleaseInstaller.CompareVersions(verify.EngineVersion, toVersion) != 0)
-                                throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
-                                    "）与目标版本（" + toVersion + "）不一致");
+                                throw new InvalidDataException(I18n.T(
+                                    "运行中的引擎版本（" + verify.EngineVersion + "）与目标版本（" + toVersion + "）不一致",
+                                    "Running engine version (" + verify.EngineVersion + ") does not match target (" + toVersion + ")"));
                             if (keepPaused) restorePauseIfNeeded();
                         },
                         () => {
@@ -933,7 +1027,8 @@ namespace BasaltTray
             wasShared = guard.Reserved;
             if (wasShared)
             {
-                deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可再次确认回滚",
+                    "GPU is reserved by ComfyUI; confirm rollback after handoff finishes");
                 return Shared(first);
             }
 
@@ -942,7 +1037,8 @@ namespace BasaltTray
                 if (held == null || guard.Reserved)
                 {
                     wasShared = true;
-                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                    deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可再次确认回滚",
+                        "GPU is reserved by ComfyUI; confirm rollback after handoff finishes");
                     return Shared(first);
                 }
                 Snapshot fresh = api.Read();
@@ -951,7 +1047,8 @@ namespace BasaltTray
                 Observe(fresh, now);
                 if (guard.Reserved)
                 {
-                    deferredReason = "显卡正由 ComfyUI 接管，交接完成后可再次确认回滚";
+                    deferredReason = I18n.T("显卡正由 ComfyUI 接管，交接完成后可再次确认回滚",
+                        "GPU is reserved by ComfyUI; confirm rollback after handoff finishes");
                     return Shared(fresh);
                 }
                 Claim owner = Reconcile(fresh, now);
@@ -959,24 +1056,30 @@ namespace BasaltTray
                 if (!current.CanApplyUpdate)
                 {
                     deferredReason = current.Mode == Mode.External
-                        ? "请先恢复或停止外部暂停的服务后再执行回滚"
-                        : "当前有推理或加载任务进行中，完成后可再次确认回滚";
+                        ? I18n.T("请先恢复或停止外部暂停的服务后再执行回滚",
+                            "Resume or stop the externally paused service before rolling back")
+                        : I18n.T("当前有推理或加载任务进行中，完成后可再次确认回滚",
+                            "Inference or model load in progress; confirm rollback when finished");
                     return current;
                 }
 
                 string currentVer = !String.IsNullOrEmpty(fresh.EngineVersion)
                     ? fresh.EngineVersion : api.InstalledVersion();
                 if (String.IsNullOrEmpty(currentVer))
-                    throw new InvalidOperationException("无法核实当前已安装的 Basalt 版本，已取消回滚");
+                    throw new InvalidOperationException(I18n.T("无法核实当前已安装的 Basalt 版本，已取消回滚",
+                        "Could not verify installed Basalt version; rollback cancelled"));
 
                 ManagedBackup backup;
                 if (!ReleaseInstaller.TryLoadManagedBackup(basaltRoot, backupDir, out backup))
-                    throw new InvalidDataException("所选备份目录缺失或清单校验未通过");
+                    throw new InvalidDataException(I18n.T("所选备份目录缺失或清单校验未通过",
+                        "Selected backup folder is missing or failed manifest verification"));
                 if (ReleaseInstaller.CompareVersions(backup.ToVersion, currentVer) != 0)
-                    throw new InvalidOperationException("该备份针对 v" + backup.ToVersion +
-                        "，与当前运行版本 v" + currentVer + " 不匹配");
+                    throw new InvalidOperationException(I18n.T(
+                        "该备份针对 v" + backup.ToVersion + "，与当前运行版本 v" + currentVer + " 不匹配",
+                        "Backup targets v" + backup.ToVersion + ", which does not match running v" + currentVer));
                 if (String.IsNullOrEmpty(env.FindUvExecutable()))
-                    throw new InvalidOperationException("未找到 uv.exe，无法同步回滚后的 Python 依赖");
+                    throw new InvalidOperationException(I18n.T("未找到 uv.exe，无法同步回滚后的 Python 依赖",
+                        "uv.exe not found; cannot sync Python dependencies after rollback"));
                 store.VerifyWritable();
 
                 bool wasOnline = fresh.Online;
@@ -991,16 +1094,18 @@ namespace BasaltTray
 
                 Action restorePauseIfNeeded = () => {
                     Snapshot started = api.Read();
-                    if (!started.Online) throw new IOException("启动后未检测到在线服务");
+                    if (!started.Online)
+                        throw new IOException(I18n.T("启动后未检测到在线服务", "Service did not come online after launch"));
                     if (keepPaused)
                     {
                         string res = api.Pause(started);
                         if (res != "unloaded" && res != "not loaded" && res != "busy")
-                            throw new InvalidDataException("恢复暂停状态未确认");
+                            throw new InvalidDataException(I18n.T("恢复暂停状态未确认", "Failed to confirm restored pause state"));
                         Snapshot pausedAck = api.Read();
                         if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
                             !pausedAck.Paused || pausedAck.Held)
-                            throw new InvalidDataException("暂停回执与新启动实例不一致");
+                            throw new InvalidDataException(I18n.T("暂停回执与新启动实例不一致",
+                                "Pause receipt did not match newly started instance"));
                         store.Owner = new Claim {
                             Instance = pausedAck.Instance,
                             Since = seconds(),
@@ -1041,11 +1146,14 @@ namespace BasaltTray
                             try { api.Start(); }
                             finally { nextStart = 0; }
                             Snapshot verify = api.Read();
-                            if (!verify.Online) throw new IOException("回滚后的 Basalt 启动后未上线");
+                            if (!verify.Online)
+                                throw new IOException(I18n.T("回滚后的 Basalt 启动后未上线",
+                                    "Rolled-back Basalt did not come online after launch"));
                             if (!String.IsNullOrEmpty(verify.EngineVersion) &&
                                 ReleaseInstaller.CompareVersions(verify.EngineVersion, backup.FromVersion) != 0)
-                                throw new InvalidDataException("运行中的引擎版本（" + verify.EngineVersion +
-                                    "）与回滚目标版本（" + backup.FromVersion + "）不一致");
+                                throw new InvalidDataException(I18n.T(
+                                    "运行中的引擎版本（" + verify.EngineVersion + "）与回滚目标版本（" + backup.FromVersion + "）不一致",
+                                    "Running engine version (" + verify.EngineVersion + ") does not match rollback target (" + backup.FromVersion + ")"));
                             if (keepPaused) restorePauseIfNeeded();
                         },
                         () => {
@@ -1170,7 +1278,7 @@ namespace BasaltTray
                     nextAttempt = now + 3;
                     string result = api.Pause(latest);
                     if (result != "unloaded" && result != "not loaded" && result != "busy")
-                        throw new InvalidDataException("未能确认暂停");
+                        throw new InvalidDataException(I18n.T("未能确认暂停", "Could not confirm pause"));
                     // 已收到明确的暂停响应。先保留严格匹配的回执，避免后续状态请求中断时丢失本次暂停。
                     var receipt = new Claim {
                         Instance = latest.Instance, Since = release ? owner.Since : now, Pending = result == "busy",

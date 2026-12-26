@@ -6,7 +6,7 @@
 
 **Zero-Dependency Native Windows System Tray Supervisor for the Basalt Local LLM Engine**
 
-On-Demand VRAM Residency · ComfyUI GPU Handoff · Minisign-Verified Atomic Upgrades & Rollback · OpenCode Dynamic Model Routing
+On-Demand VRAM Residency · Instant EN/中文 Bilingual UI · ComfyUI GPU Handoff · Minisign-Verified Atomic Upgrades & Rollback · OpenCode Dynamic Model Routing
 
 [![Release](https://img.shields.io/github/v/release/starve3meals/Basalt-Tray?display_name=tag&cacheSeconds=300&style=flat-square&label=Release&color=0e8a6d)](https://github.com/starve3meals/Basalt-Tray/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square)](https://github.com/starve3meals/Basalt-Tray)
@@ -23,15 +23,15 @@ On-Demand VRAM Residency · ComfyUI GPU Handoff · Minisign-Verified Atomic Upgr
 
 ## Interface Gallery
 
-Native WPF flyout built to blend seamlessly into Windows 10 and Windows 11, featuring automatic light/dark theme tracking, full keyboard navigation (`Tab`, arrow keys, and `Esc`), and dual-track tabular telemetry for total GPU VRAM and system RAM.
+Native WPF flyout built to blend seamlessly into Windows 10 and Windows 11, featuring automatic OS locale detection (**English** by default on non-Chinese systems, with one-click **`中` / `EN`** hot-switching in the header), automatic light/dark theme tracking, full keyboard navigation (`Tab`, arrow keys, and `Esc`), and dual-track tabular telemetry for GPU VRAM and host RAM.
 
 | Light Theme · Dual Hardware Telemetry | Dark Theme · System Theme Sync |
 | :---: | :---: |
-| <img src="assets/preview-light.png" width="380" alt="Basalt Tray Light Flyout" /> | <img src="assets/preview-dark.png" width="380" alt="Basalt Tray Dark Flyout" /> |
+| <img src="assets/preview-light-en.png" width="380" alt="Basalt Tray English Light Flyout" /> | <img src="assets/preview-dark-en.png" width="380" alt="Basalt Tray English Dark Flyout" /> |
 
 | Config Drift & New Weights Detection | One-Click Engine Rollback | Zero-Downtime Tray Hot Self-Update |
 | :---: | :---: | :---: |
-| <img src="assets/preview-config-light.png" width="252" alt="Config Drift and Unregistered Model Notice" /> | <img src="assets/preview-rollback-dark.png" width="252" alt="One-Click Basalt Version Rollback" /> | <img src="assets/preview-self-update-dark.png" width="252" alt="Seamless Tray Hot Self-Update" /> |
+| <img src="assets/preview-config-light-en.png" width="252" alt="Config Drift and Unregistered Model Notice" /> | <img src="assets/preview-rollback-dark-en.png" width="252" alt="One-Click Basalt Version Rollback" /> | <img src="assets/preview-self-update-dark-en.png" width="252" alt="Seamless Tray Hot Self-Update" /> |
 
 ---
 
@@ -39,9 +39,9 @@ Native WPF flyout built to blend seamlessly into Windows 10 and Windows 11, feat
 
 Running 30B+ local LLMs on a daily desktop workstation rarely fails at token generation—it fails at **VRAM contention with creative apps, tedious multi-model switching, risky binary upgrades, and orphaned background processes**. `Basalt Tray` distills local engine supervision into a single native executable:
 
-### 1. Zero-Dependency Native Windows Binary
-- **No SDKs, No NuGet, No Electron/WebView**: Compiles directly with the built-in Windows `.NET Framework 4.8` C# compiler (`csc.exe`) into a compact `~140 KB` native binary. Adds zero listening ports and never proxies inference traffic.
-- **Disciplined Visual Ergonomics**: Maintains a clean 5-row baseline height with inline drawers and a subtle footer version pill that expand only when needed.
+### 1. Zero-Dependency Native Binary & Instant Bilingual UI
+- **No SDKs, No NuGet, No Electron/WebView**: Compiles directly with the built-in Windows `.NET Framework 4.8` C# compiler (`csc.exe`) into a single self-contained native executable (`~240 KB`, zero satellite `.resources.dll` files). Adds zero listening ports and never proxies inference traffic.
+- **Native English & Simplified Chinese Hot-Switch**: Automatically matches your Windows UI language on first launch (`English` on all non-`zh*` systems, `简体中文` on `zh*` systems), with an inline header pill (**`中` / `EN`**) to toggle the entire UI, in-flight status summaries, and tray tooltips instantly without restarting or expanding the 5-row baseline height.
 
 ### 2. On-Demand VRAM Lifecycle & Dual-Track Telemetry
 - **Lazy-Load Supervision (`--lazy`)**: Silently launches Basalt at sign-in with zero VRAM footprint, loading weights only when the first inference request arrives, and automatically unloading after `5 / 15 / 30 / 60 min` of inactivity (`/v1/unload`).
@@ -54,7 +54,7 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 ### 4. Built-in Minisign Cryptography, Atomic Engine Rollback & Seamless Tray Self-Update
 - **Cryptographically Verified Engine Upgrades**: Includes a self-contained C# implementation of `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512` (Minisign) pinned to the official Basalt release public key, combined with single-handle `SHA-256` verification and pre-flight checks for NVIDIA driver major version, `uv.exe`, and disk space.
 - **Managed Asset Preservation & One-Click Rollback**: Performs atomic file swaps inside the GPU mutex while preserving `FFmpeg` / `cuBLAS` DLLs, model weights, configs, and manual backups. Retains the 2 most recent managed upgrade backups for `SHA-256`-verified one-click rollback.
-- **Zero-Downtime Tray Hot Self-Update**: Click `Basalt Tray · v1.4.0` in the footer to check for tray updates, verify archive `SHA-256` and assembly metadata, atomically swap the running executable in place, and hand off the singleton mutex via `--relaunch`—**without interrupting the running Basalt inference server**, while automatically syncing your installed OpenCode plugin.
+- **Zero-Downtime Tray Hot Self-Update**: Click `Basalt Tray · v1.5.0` in the footer to check for tray updates, verify archive `SHA-256` and assembly metadata, atomically swap the running executable in place, and hand off the singleton mutex via `--relaunch`—**without interrupting the running Basalt inference server**, while automatically syncing your installed OpenCode plugin.
 
 ### 5. Dynamic OpenCode Model Routing & Reasoning Variants
 - Companion plugin [`opencode/basalt-tray.js`](./opencode/basalt-tray.js) hooks `experimental.model.resolve` so every OpenCode agent bound to `basalt/tray-follow` dynamically follows your preferred model in real time without restarting sessions.
@@ -99,7 +99,7 @@ stateDiagram-v2
 
 ### Option A: Prebuilt Release (Recommended)
 
-1. Download `BasaltTray-v1.4.0-windows-x64.zip` from [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) (verify against `SHA256SUMS.txt` if desired) and extract it to a permanent folder (e.g., `D:\Basalt-Tray`).
+1. Download `BasaltTray-v1.5.0-windows-x64.zip` from [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) (verify against `SHA256SUMS.txt` if desired) and extract it to a permanent folder (e.g., `D:\Basalt-Tray`).
 2. If your Basalt engine is installed outside the default `D:\Basalt` path, configure `paths.json` first (see [Configuration & Custom Paths](#configuration--custom-paths)).
 3. Register user-level shortcuts and launch the tray supervisor via PowerShell:
 
@@ -118,7 +118,7 @@ No Visual Studio or external SDK installation required—run directly in Windows
 git clone https://github.com/starve3meals/Basalt-Tray.git
 Set-Location .\Basalt-Tray
 
-# Compile and execute the isolated test suite (480+ assertions)
+# Compile and execute the isolated test suite (530+ assertions)
 .\build.ps1 -Test
 
 # Install Start Menu / Startup shortcuts and start the tray supervisor
@@ -138,11 +138,11 @@ Out of the box, `Basalt Tray` uses the following defaults with **zero configurat
 | API Port | `17891` | Primary inference & status port; separate loopback `web-port` is auto-discovered per PID |
 | ComfyUI Handoff | `D:\ComfyUI-MCP\state\gpu-reservation.json` | Optional; gracefully ignored when ComfyUI-MCP is not present |
 | GPU Mutex Name | `Local\ComfyUI_MCP_31bb_gpu` | Local-session cross-process lock acquired during engine swaps (`Local\` prefix enforced) |
-| Local State Dir | `%LOCALAPPDATA%\BasaltTray` | Stores user preferences, `paths.json`, `models.json`, optional `api-key.txt`, and fault summaries |
+| Local State Dir | `%LOCALAPPDATA%\BasaltTray` | Stores user preferences (`language.txt`, `idle-minutes.txt`), `paths.json`, `models.json`, optional `api-key.txt`, and fault summaries |
 
-### Overriding Paths (`paths.json` or Environment Variables)
+### Overriding Paths & Language (`paths.json` or Environment Variables)
 
-To point `Basalt Tray` to a custom drive or port, create `%LOCALAPPDATA%\BasaltTray\paths.json` (`//` line comments are supported):
+To point `Basalt Tray` to a custom drive, port, or initial language, create `%LOCALAPPDATA%\BasaltTray\paths.json` (`//` line comments are supported):
 
 ```jsonc
 {
@@ -150,15 +150,18 @@ To point `Basalt Tray` to a custom drive or port, create `%LOCALAPPDATA%\BasaltT
   "basaltRoot": "E:\\AI\\Basalt",
   // Basalt API port (1..65535)
   "port": 17891,
+  // Optional initial UI language ("en-US" or "zh-CN"; interactive header toggle saved in language.txt takes priority)
+  "language": "en-US",
   // Optional ComfyUI-MCP handoff reservation file and Local\ mutex name
   "handoffPath": "E:\\AI\\ComfyUI-MCP\\state\\gpu-reservation.json",
   "gpuLockName": "Local\\ComfyUI_MCP_31bb_gpu"
 }
 ```
 
-Environment variables can also provide fallback overrides (**Precedence: `paths.json` > Environment Variables > Built-in Defaults**):
+Environment variables can also provide fallback overrides (**Path Precedence: `paths.json` > Environment Variables > Built-in Defaults**; **Language Precedence: `language.txt` > `paths.json` > `BASALT_LANG` > Windows UI Culture**):
 - `BASALT_ROOT` -> overrides `basaltRoot`
 - `BASALT_PORT` -> overrides `port`
+- `BASALT_LANG` -> sets initial UI language (`en-US` / `zh-CN`)
 - `COMFYUI_MCP_HANDOFF` -> overrides `handoffPath`
 - `COMFYUI_MCP_LOCK` -> overrides `gpuLockName`
 
@@ -221,7 +224,7 @@ node --test tests\Follow.mjs
 ### CLI Flags
 - `--login`: Silent sign-in entry point; reuses a verified running engine or starts Basalt once with `--lazy`.
 - `--show`: Interactive Start Menu entry point; brings the existing tray flyout to the foreground if already running.
-- `--install-links`: Creates verified Start Menu and Startup shortcuts for the current user (refuses to overwrite unrelated shortcuts).
+- `--install-links`: Creates verified `Basalt Tray.lnk` Start Menu and Startup shortcuts for the current user (seamlessly compatible with legacy `Basalt 本地模型.lnk` shortcuts; refuses to overwrite unrelated items).
 - `--relaunch`: Internal handoff flag waiting for the previous tray instance to release its singleton mutex during hot self-update.
 
 ---

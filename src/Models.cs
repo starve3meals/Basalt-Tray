@@ -56,11 +56,12 @@ namespace BasaltTray
         internal void SetModels(string stamp, ModelOption[] rows, bool multiResident)
         {
             if (rows.Length == 0 || rows.Select(m=>m.Id).Distinct(StringComparer.Ordinal).Count()!=rows.Length)
-                throw new InvalidDataException("模型列表为空或重名");
+                throw new InvalidDataException(I18n.T("模型列表为空或重名", "Model list is empty or contains duplicate IDs"));
             Models = rows;
             if (Multiple)
             {
-                if (multiResident) throw new InvalidDataException("仅支持单模型驻留");
+                if (multiResident)
+                    throw new InvalidDataException(I18n.T("仅支持单模型驻留", "Only single-model VRAM residency is supported"));
                 // 暂停记录不能随模型数量增长。保留进程标识，用定长摘要核对完整有序目录。
                 var ids = new JavaScriptSerializer().Serialize(rows.Select(m=>new {m.Id,m.Created}).ToArray());
                 using (var sha = SHA256.Create())
@@ -73,7 +74,7 @@ namespace BasaltTray
             // 顶层状态与列表分两次采样。换模交界时只等待下一次采样，禁止基于混合快照执行操作。
             if (top==null || top.Created!=Started || (top.State=="loaded")!=Loaded ||
                 rows.Count(m=>m.State=="loaded")!=(Loaded ? 1 : 0))
-                throw new InvalidDataException("模型状态不一致");
+                throw new InvalidDataException(I18n.T("模型状态不一致", "Inconsistent model residency state"));
         }
     }
 
@@ -106,7 +107,7 @@ namespace BasaltTray
                     var old = json.Deserialize<Dictionary<string,object>>(previous);
                     if (old==null || !old.ContainsKey("version") || !Equals(old["version"],1) ||
                         !old.ContainsKey("selected") || !(old["selected"] is string))
-                        throw new InvalidDataException("本地选模记录无效");
+                        throw new InvalidDataException(I18n.T("本地选模记录无效", "Invalid local model selection record"));
                     selected = (string)old["selected"];
                     cachedModelsJson = previous;
                     cachedSelected = selected;

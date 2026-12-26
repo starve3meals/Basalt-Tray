@@ -10,10 +10,10 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
-[assembly: AssemblyTitle("Basalt 本地模型")]
+[assembly: AssemblyTitle("Basalt Tray")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyDescription("本机模型状态、延时卸载、显存交接、引擎与托盘安全热升级")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyDescription("Native Windows system tray supervisor for the Basalt local LLM engine")]
 
 namespace BasaltTray
 {
@@ -158,7 +158,8 @@ namespace BasaltTray
         private readonly bool login, show, relaunched;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly NoticeBannerState banner = new NoticeBannerState();
-        private View current = new View(Mode.Starting,ActionKind.None,null,"正在核对服务状态…");
+        private View current = new View(Mode.Starting,ActionKind.None,null,
+            I18n.T("正在核对服务状态…", "Checking service status…"));
         private View queued;
         private Flyout menu;
         private TrayIcon tray;
@@ -243,11 +244,13 @@ namespace BasaltTray
 
         private string TryAcquireSelfUpdateGate()
         {
-            if (exiting || selfUpdating) return "托盘正在退出，请稍候";
+            if (exiting || selfUpdating)
+                return I18n.T("托盘正在退出，请稍候", "Tray is shutting down, please wait");
             var up = updater.Snapshot(current.Data.EngineVersion);
             if (working || acting != ActionKind.None || queued != null ||
                 up.Phase == UpdatePhase.Applying || up.Phase == UpdatePhase.RollingBack)
-                return "引擎正在执行操作，请待完成后再点击立即更新";
+                return I18n.T("引擎正在执行操作，请待完成后再点击立即更新",
+                    "Engine operation in progress; click Update Now when finished");
             selfUpdating = true;
             timer.Stop();
             if (menu != null && menu.Window.IsVisible) Paint();
@@ -266,7 +269,9 @@ namespace BasaltTray
         {
             base.OnStartup(e);
             if (relaunched)
-                banner.RecordWarning("已更新并重启至 Basalt Tray v" + TraySelfUpdater.CurrentAssemblyDisplayVersion(),
+                banner.RecordWarning(
+                    I18n.T("已更新并重启至 Basalt Tray v", "Updated and restarted Basalt Tray v") +
+                    TraySelfUpdater.CurrentAssemblyDisplayVersion(),
                     clock.ElapsedMilliseconds, 6500);
             tray = new TrayIcon(p => Dispatcher.BeginInvoke(new Action(() => {
                 if (clock.ElapsedMilliseconds - closedAt > 180) Open(p);
@@ -345,15 +350,17 @@ namespace BasaltTray
             {
                 if (autoTriggered)
                     updater.MarkDeferredBusy(IsTraySelfBusy()
-                        ? "请等待托盘热更新完成后点击应用"
-                        : "等待当前操作完成后可点击应用");
+                        ? I18n.T("请等待托盘热更新完成后点击应用", "Apply after tray self-update finishes")
+                        : I18n.T("等待当前操作完成后可点击应用", "Apply after current action finishes"));
                 return;
             }
             if (!current.CanApplyUpdate)
             {
-                string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后点击应用" :
-                    current.Mode == Mode.External ? "请先恢复或停止服务后再点击应用" :
-                    "请在当前任务结束后点击应用";
+                string reason = current.Mode == Mode.Handoff
+                    ? I18n.T("请等待 ComfyUI 交接完成后点击应用", "Apply after ComfyUI handoff finishes")
+                    : current.Mode == Mode.External
+                        ? I18n.T("请先恢复或停止服务后再点击应用", "Resume or stop service before applying")
+                        : I18n.T("请在当前任务结束后点击应用", "Apply after active task finishes");
                 updater.MarkDeferredBusy(reason);
                 return;
             }
@@ -362,7 +369,9 @@ namespace BasaltTray
             acting = ActionKind.ApplyUpdate;
             selection = snap.TargetVersion;
             updater.MarkApplying();
-            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在升级 Basalt v" + snap.TargetVersion + "…"));
+            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                I18n.T("正在升级 Basalt v" + snap.TargetVersion + "…",
+                    "Upgrading Basalt to v" + snap.TargetVersion + "…")));
             if (menu != null && menu.Window.IsVisible) Paint();
             if (working) { applyQueued = true; queued = applyIntent; }
             else Begin(applyIntent, false);
@@ -377,15 +386,17 @@ namespace BasaltTray
             if (acting != ActionKind.None || queued != null || IsTraySelfBusy())
             {
                 updater.MarkRollbackDeferred(IsTraySelfBusy()
-                    ? "请等待托盘热更新完成后再次确认"
-                    : "等待当前操作完成后可再次确认");
+                    ? I18n.T("请等待托盘热更新完成后再次确认", "Confirm after tray self-update finishes")
+                    : I18n.T("等待当前操作完成后可再次确认", "Confirm after current action finishes"));
                 return;
             }
             if (!current.CanApplyUpdate)
             {
-                string reason = current.Mode == Mode.Handoff ? "请等待 ComfyUI 交接完成后重试" :
-                    current.Mode == Mode.External ? "请先恢复或停止外部暂停的服务后再回滚" :
-                    "请在当前任务结束后重试";
+                string reason = current.Mode == Mode.Handoff
+                    ? I18n.T("请等待 ComfyUI 交接完成后重试", "Retry after ComfyUI handoff finishes")
+                    : current.Mode == Mode.External
+                        ? I18n.T("请先恢复或停止外部暂停的服务后再回滚", "Resume or stop externally paused service first")
+                        : I18n.T("请在当前任务结束后重试", "Retry after active task finishes");
                 updater.MarkRollbackDeferred(reason);
                 return;
             }
@@ -394,7 +405,9 @@ namespace BasaltTray
             acting = ActionKind.RollbackUpdate;
             selection = snap.RollbackVersion;
             updater.MarkRollingBack();
-            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在回滚 Basalt 至 v" + snap.RollbackVersion + "…"));
+            tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                I18n.T("正在回滚 Basalt 至 v" + snap.RollbackVersion + "…",
+                    "Rolling back Basalt to v" + snap.RollbackVersion + "…")));
             if (menu != null && menu.Window.IsVisible) Paint();
             if (working) { applyQueued = true; queued = rbIntent; }
             else Begin(rbIntent, false);
@@ -413,30 +426,45 @@ namespace BasaltTray
                     acting = action.Action;
                     selection = action.Target;
                     if (acting == ActionKind.Stop)
-                        tray.Update(new View(Mode.Draining, ActionKind.None, current.Data, "正在停止本地服务…"));
+                        tray.Update(new View(Mode.Draining, ActionKind.None, current.Data,
+                            I18n.T("正在停止本地服务…", "Stopping local service…")));
                     else if (acting == ActionKind.Restart)
-                        tray.Update(new View(Mode.Starting, ActionKind.None, current.Data, "正在重启本地服务…"));
+                        tray.Update(new View(Mode.Starting, ActionKind.None, current.Data,
+                            I18n.T("正在重启本地服务…", "Restarting local service…")));
                     Paint();
                     if (working) queued = action; else Begin(action,false);
                 };
                 menu.SetTimer += minutes => {
                     try { store.Minutes = minutes; banner.Clear(); Settings(); ScheduleNextPoll(); }
-                    catch (Exception ex) { Warn("无法保存空闲时间，请检查本地目录权限。", ErrorCode.IdleTimerSaveFault, ex); }
+                    catch (Exception ex)
+                    {
+                        Warn(I18n.T("无法保存空闲时间，请检查本地目录权限。",
+                            "Could not save idle timeout; check local folder permissions."),
+                            ErrorCode.IdleTimerSaveFault, ex);
+                    }
                 };
                 menu.ToggleLogin += delegate {
                     try
                     {
                         if (Shortcut.Login.DisabledByWindows)
                         {
-                            Warn("此启动项已被 Windows 禁用，请在系统启动应用设置中开启。", ErrorCode.AutorunToggleFault, null);
+                            Warn(I18n.T("此启动项已被 Windows 禁用，请在系统启动应用设置中开启。",
+                                "This startup item is disabled by Windows; enable it in Startup Apps settings."),
+                                ErrorCode.AutorunToggleFault, null);
                             return;
                         }
                         Shortcut.Login.Set(!Shortcut.Login.Exists);
                         banner.Clear();
                         Settings();
                     }
-                    catch (Exception ex) { Warn("无法更改自启动，请检查启动目录中的同名快捷方式。", ErrorCode.AutorunToggleFault, ex); }
+                    catch (Exception ex)
+                    {
+                        Warn(I18n.T("无法更改自启动，请检查启动目录中的同名快捷方式。",
+                            "Could not change startup setting; check Startup folder for conflicting shortcuts."),
+                            ErrorCode.AutorunToggleFault, ex);
+                    }
                 };
+                menu.ToggleLanguage += OnToggleLanguage;
                 menu.CheckUpdate += () => updater.BeginCheck(current.Data.EngineVersion);
                 menu.StartUpdate += () => updater.BeginPrepare(false);
                 menu.ConfirmUnsignedUpdate += () => updater.BeginPrepare(true);
@@ -451,7 +479,9 @@ namespace BasaltTray
                     if (selfUpdating || acting != ActionKind.None || queued != null ||
                         up.Phase == UpdatePhase.Applying || up.Phase == UpdatePhase.RollingBack)
                     {
-                        Warn("请等待当前引擎操作完成后再更新托盘。", ErrorCode.TraySelfUpdateFault, null);
+                        Warn(I18n.T("请等待当前引擎操作完成后再更新托盘。",
+                            "Please wait for the active engine operation to finish before updating the tray."),
+                            ErrorCode.TraySelfUpdateFault, null);
                         return;
                     }
                     trayUpdater.BeginDownloadAndApply();
@@ -474,10 +504,39 @@ namespace BasaltTray
             if (!working) Begin(null, false);
         }
 
+        private void OnToggleLanguage()
+        {
+            UiLanguage next = I18n.Toggle();
+            Exception saveFault = null;
+            try { store.SaveLanguage(next); }
+            catch (Exception ex) { saveFault = ex; }
+
+            updater.Relocalize();
+            trayUpdater.Relocalize();
+            current = control.RelocalizeView(current);
+            if (tray != null) tray.Update(current);
+            banner.Clear();
+            if (menu != null)
+            {
+                menu.ApplyLanguage();
+                Settings();
+                Paint();
+                if (saveFault != null)
+                    Warn(I18n.T("语言已切换，但无法保存偏好设置。",
+                        "Language switched, but preference could not be saved."),
+                        ErrorCode.SettingsReadFault, saveFault);
+            }
+        }
+
         private void Settings()
         {
             try { menu.UpdateOptions(store.Minutes,Shortcut.Login.Exists && !Shortcut.Login.DisabledByWindows); }
-            catch (Exception ex) { Warn("无法核对自启动或空闲设置，请检查当前用户权限。", ErrorCode.SettingsReadFault, ex); }
+            catch (Exception ex)
+            {
+                Warn(I18n.T("无法核对自启动或空闲设置，请检查当前用户权限。",
+                    "Could not verify startup or idle settings; check user permissions."),
+                    ErrorCode.SettingsReadFault, ex);
+            }
         }
 
         private void Paint()
@@ -507,7 +566,12 @@ namespace BasaltTray
                 using (Process.Start(new ProcessStartInfo(panelUrl) { UseShellExecute = true })) { }
                 menu.Hide();
             }
-            catch (Exception ex) { Warn("浏览器未能打开，请检查默认浏览器。", ErrorCode.BrowserOpenFault, ex); }
+            catch (Exception ex)
+            {
+                Warn(I18n.T("浏览器未能打开，请检查默认浏览器。",
+                    "Could not open browser; check your default browser setting."),
+                    ErrorCode.BrowserOpenFault, ex);
+            }
         }
 
         private static string ExtractUserDiagnostic(Exception ex)
@@ -537,7 +601,8 @@ namespace BasaltTray
                 if (isUpgrade)
                 {
                     if (upSnap == null || String.IsNullOrEmpty(upSnap.StagedDir) || hashes == null)
-                        throw new InvalidOperationException("未找到已验证的升级预备文件");
+                        throw new InvalidOperationException(I18n.T("未找到已验证的升级预备文件",
+                            "Verified staged upgrade files not found"));
                     int minDriver = upSnap.Candidate != null ? upSnap.Candidate.MinDriver : 0;
                     bool allowSame = upSnap.Candidate != null && upSnap.Candidate.LocalZipPath != null;
                     string deferred;
@@ -548,7 +613,8 @@ namespace BasaltTray
                 if (isRollback)
                 {
                     if (upSnap == null || String.IsNullOrEmpty(upSnap.RollbackBackupDir))
-                        throw new InvalidOperationException("未找到可回退的受管升级备份");
+                        throw new InvalidOperationException(I18n.T("未找到可回退的受管升级备份",
+                            "No managed upgrade backup found for rollback"));
                     string restoredVer, deferred;
                     View res = control.ApplyRollback(updateEnv, Paths.Root, Paths.Config,
                         upSnap.RollbackBackupDir, out restoredVer, out deferred);
@@ -567,8 +633,10 @@ namespace BasaltTray
                     return new StepOutcome {
                         ActionNotice = diag,
                         Result = View.Error(click == null ?
-                            "无法确认服务状态，暂不操作，稍后自动重试" :
-                            (diag ?? "操作未确认，正在重新核对服务状态"))
+                            I18n.T("无法确认服务状态，暂不操作，稍后自动重试",
+                                "Cannot verify service status; retrying automatically") :
+                            (diag ?? I18n.T("操作未确认，正在重新核对服务状态",
+                                "Action unconfirmed; rechecking service status")))
                     };
                 }
             }).ContinueWith(done => Dispatcher.BeginInvoke(new Action(() => {
@@ -581,7 +649,10 @@ namespace BasaltTray
                     ErrorLog.Record(Paths.Home, isRollback ? "回滚" : "升级",
                         isRollback ? ErrorCode.RollbackApplyFault : ErrorCode.UpdateApplyFault, root);
                     if (isUpgrade || isRollback)
-                        updater.MarkApplyFailed(root != null ? root.Message : (isRollback ? "回滚过程未完成" : "升级过程未完成"));
+                        updater.MarkApplyFailed(root != null ? root.Message
+                            : (isRollback
+                                ? I18n.T("回滚过程未完成", "Rollback did not complete")
+                                : I18n.T("升级过程未完成", "Upgrade did not complete")));
                     acting = ActionKind.None;
                     selection = null;
                     applyQueued = false;
