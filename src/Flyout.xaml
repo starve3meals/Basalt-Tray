@@ -179,14 +179,14 @@
               <!-- 内嵌风险二次确认框：仅在主卡内原位替换控制行，不遮挡下方实时显存/内存条，且取消按钮覆盖最右原热区防连击误授权 -->
               <Grid x:Name="Question" Grid.Row="2" Height="46" VerticalAlignment="Center" Visibility="Collapsed">
                 <Border CornerRadius="9" Background="{DynamicResource QuestionBg}" BorderBrush="{DynamicResource CautionEdge}" BorderThickness="1"/>
-                <DockPanel Margin="10,0,7,0" LastChildFill="True">
-                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <DockPanel Margin="9,0,5,0" LastChildFill="True">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
                     <Button x:Name="ConfirmResume" Style="{StaticResource Action}" Foreground="{DynamicResource CardInk}"
-                            Background="Transparent" BorderBrush="{DynamicResource SoftBorder}" Padding="9,0"
-                            Margin="0,0,6,0" MinHeight="30" MinWidth="72" FontSize="12">仍要恢复</Button>
+                            Background="Transparent" BorderBrush="{DynamicResource SoftBorder}" Padding="8,0"
+                            Margin="0,0,5,0" MinHeight="30" MinWidth="68" FontSize="12">仍要恢复</Button>
                     <Button x:Name="CancelResume" Background="{DynamicResource Control}" BorderBrush="{DynamicResource SoftBorder}"
                             Foreground="{DynamicResource CardInk}" Style="{StaticResource Action}" Padding="8,0"
-                            MinWidth="68" MinHeight="30" FontSize="12" FontWeight="Normal">取消</Button>
+                            MinWidth="80" MinHeight="30" FontSize="12" FontWeight="Normal">取消</Button>
                   </StackPanel>
                   <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">

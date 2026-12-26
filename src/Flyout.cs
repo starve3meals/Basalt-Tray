@@ -470,7 +470,8 @@ namespace BasaltTray
 
         internal void AskResume()
         {
-            if (shown == null || shown.Risk == ResumeRisk.None || shownAction != ActionKind.None || Browsing) return;
+            if (shown == null || shown.Risk == ResumeRisk.None || shownAction != ActionKind.None ||
+                IsEngineTransitioning || IsTraySelfTransitioning || Browsing) return;
             SetDrawer(Drawer.None);
             asking = true;
             Display(shown);
@@ -535,6 +536,15 @@ namespace BasaltTray
             }
         }
 
+        private bool IsEngineTransitioning
+        {
+            get
+            {
+                return upgrade != null && (upgrade.Phase == UpdatePhase.Applying ||
+                    upgrade.Phase == UpdatePhase.RollingBack);
+            }
+        }
+
         private bool IsTraySelfTransitioning
         {
             get
@@ -544,24 +554,30 @@ namespace BasaltTray
             }
         }
 
+        private void SyncShownInterlocks()
+        {
+            if (shown == null) return;
+            bool work = shownAction != ActionKind.None;
+            bool busyApplying = IsEngineTransitioning || IsTraySelfTransitioning;
+            if (asking && (work || busyApplying)) asking = false;
+            if (Browsing && (work || busyApplying)) ExpandModels(false);
+            if ((work || busyApplying) && (activeDrawer == Drawer.Idle || activeDrawer == Drawer.Service))
+                SetDrawer(Drawer.None);
+            ShowAction(shown, shownAction);
+            DisplayModels(shown, work);
+            RenderMaintenance(work);
+            open.IsEnabled = !work && !busyApplying && shown.Data.Online;
+            langBtn.IsEnabled = !busyApplying;
+            startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
+            quit.IsEnabled = !work && !busyApplying &&
+                (shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
+        }
+
         /// <summary>刷新页脚微胶囊版本号标签及原位紧凑托盘自更新条。</summary>
         internal void UpdateTraySelf(TrayUpdateStatus state)
         {
             trayUpgrade = state != null ? state.Clone() : new TrayUpdateStatus();
-            if (shown != null)
-            {
-                bool work = shownAction != ActionKind.None;
-                ShowAction(shown, shownAction);
-                DisplayModels(shown, work);
-                RenderMaintenance(work);
-                bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
-                    IsTraySelfTransitioning;
-                open.IsEnabled = !work && !busyApplying && shown.Data.Online;
-                langBtn.IsEnabled = !busyApplying;
-                startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;
-                quit.IsEnabled = !work && !busyApplying &&
-                    (shown.Mode != Mode.Draining || shown.Action == ActionKind.Finish);
-            }
+            SyncShownInterlocks();
             RenderTrayUpdate();
         }
 
@@ -644,9 +660,8 @@ namespace BasaltTray
             badge.Visibility = badgeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             badge.SetResourceReference(TextBlock.ForegroundProperty, badgeColor);
 
-            bool engineTransition = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
-                shownAction != ActionKind.None;
-            trayUpdateBtn.IsEnabled = !engineTransition && trayUpgrade.Phase != TrayUpdatePhase.Checking &&
+            bool engineTransition = IsEngineTransitioning || shownAction != ActionKind.None;
+            trayUpdateBtn.IsEnabled = !asking && !engineTransition && trayUpgrade.Phase != TrayUpdatePhase.Checking &&
                 trayUpgrade.Phase != TrayUpdatePhase.Downloading && trayUpgrade.Phase != TrayUpdatePhase.Applying;
             string btnA11y = "Basalt Tray v" + curVer +
                 (badgeText.Length > 0 ? " " + badgeText : I18n.T("，点击检查托盘更新", ", click to check for tray updates"));
@@ -661,7 +676,7 @@ namespace BasaltTray
                     trayUpgrade.Phase == TrayUpdatePhase.Failed ? "Caution" : "Muted");
                 trayUpdateAction.Content = actionLabel;
                 trayUpdateAction.Visibility = actionVisible ? Visibility.Visible : Visibility.Collapsed;
-                trayUpdateAction.IsEnabled = actionVisible && !engineTransition;
+                trayUpdateAction.IsEnabled = actionVisible && !asking && !engineTransition;
                 AutomationProperties.SetName(trayUpdateAction,
                     I18n.IsEnglish ? actionLabel + " Basalt Tray" : actionLabel + "托盘");
                 trayUpdateDismiss.Content = dismissLabel;
@@ -692,7 +707,8 @@ namespace BasaltTray
                 lastPromptedPhase = UpdatePhase.Idle;
                 lastPromptedMessage = "";
             }
-            RenderMaintenance(shownAction != ActionKind.None);
+            if (shown != null) SyncShownInterlocks();
+            else RenderMaintenance(shownAction != ActionKind.None);
             RenderTrayUpdate();
         }
 
@@ -1099,7 +1115,7 @@ namespace BasaltTray
         {
             var d = v.Data;
             bool available = (v.Mode == Mode.Ready || v.Mode == Mode.Cold) && !work && !asking &&
-                !IsTraySelfTransitioning && !d.Active && !d.Paused;
+                !IsEngineTransitioning && !IsTraySelfTransitioning && !d.Active && !d.Paused;
             bool single = d.Models.Length == 1 && d.CanChoose(d.Model) && available;
             modelMenu.IsEnabled = available && (d.Multiple || single);
             if (Browsing && (!modelMenu.IsEnabled || !d.Multiple)) ExpandModels(false);
@@ -1388,12 +1404,12 @@ namespace BasaltTray
                 {
                     shortSub = d.HasMemory
                         ? I18n.T("可用 " + GiB(d.Total - d.Used) + " GiB · 确认无占用",
-                            "~" + GiB(d.Total - d.Used) + " GiB free · GPU idle?")
-                        : I18n.T("请确认原程序已释放显卡", "Confirm external app freed GPU");
+                            "~" + GiB(d.Total - d.Used) + " GiB free · idle?")
+                        : I18n.T("请确认外部已释放显卡", "Ensure GPU is idle");
                 }
                 else
                 {
-                    shortSub = I18n.T("恢复后可能立即加载模型", "May load model into VRAM");
+                    shortSub = I18n.T("恢复后可能立即加载模型", "May load into VRAM");
                 }
                 var qSub = Part<TextBlock>("QuestionSubHint");
                 qSub.Text = shortSub;
@@ -1454,9 +1470,10 @@ namespace BasaltTray
         internal void Display(View v, ActionKind action = ActionKind.None, string target = null)
         {
             bool work = action != ActionKind.None;
-            if (asking && (work || !v.SamePause(shown) || v.Risk != shown.Risk)) asking = false;
-            if (Browsing && (work || v.Data.Instance != shown.Data.Instance)) ExpandModels(false);
-            if (work && (activeDrawer == Drawer.Idle || activeDrawer == Drawer.Service)) SetDrawer(Drawer.None);
+            bool busyApplying = IsEngineTransitioning || IsTraySelfTransitioning;
+            if (asking && (work || busyApplying || !v.SamePause(shown) || v.Risk != shown.Risk)) asking = false;
+            if (Browsing && (work || busyApplying || v.Data.Instance != shown.Data.Instance)) ExpandModels(false);
+            if ((work || busyApplying) && (activeDrawer == Drawer.Idle || activeDrawer == Drawer.Service)) SetDrawer(Drawer.None);
             shown = v;
             shownAction = action;
             shownTarget = target;
@@ -1497,8 +1514,6 @@ namespace BasaltTray
             Part<TextBlock>("QuitText").Text = quitLabel;
             AutomationProperties.SetName(quit,quitLabel);
             Note("");
-            bool busyApplying = upgrade.Phase == UpdatePhase.Applying || upgrade.Phase == UpdatePhase.RollingBack ||
-                IsTraySelfTransitioning;
             open.IsEnabled = !work && !busyApplying && d.Online;
             langBtn.IsEnabled = !busyApplying;
             startup.IsEnabled = interval.IsEnabled = times.IsEnabled = !work && !asking && !busyApplying;

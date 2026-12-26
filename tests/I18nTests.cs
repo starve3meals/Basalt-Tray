@@ -376,25 +376,102 @@ namespace BasaltTray
                 Keyboard.ClearFocus();
                 Capture(f, "dark-v150-self-update");
 
-                // 英文版恢复风险内嵌确认框无碰撞断言（C-2）及页脚长退出文案+更新徽标极端并发防撞断言
+                // 英文版恢复风险内嵌确认框无碰撞、防误触热区隔离、无界测量零截断（HIGH-1）与升级在途互锁（HIGH-2）
                 I18n.SetCurrent(UiLanguage.EnUs);
                 f.ApplyLanguage();
-                f.UpdateTraySelf(new TrayUpdateStatus { CurrentVersion = curVer, Phase = TrayUpdatePhase.Idle });
+                f.UpdateTraySelf(new TrayUpdateStatus {
+                    CurrentVersion = curVer, TargetVersion = "1.6.0", TargetBytes = 115782,
+                    Phase = TrayUpdatePhase.Available, Message = "Tray v1.6.0 ready"
+                });
                 var extPaused = new View(Mode.External, ActionKind.Resume, cfgSnap,
                     "Paused externally, confirm to take over");
                 f.Display(extPaused);
+                win.UpdateLayout();
+                Rect enPrimaryArea = Bounds(f.Part<Button>("Primary"), win);
                 Click(f.Part<Button>("Primary"));
                 win.UpdateLayout();
                 Check(f.Part<Grid>("Question").IsVisible &&
                     f.Part<Grid>("Readings").IsVisible &&
+                    !f.Part<Button>("TrayUpdateBtn").IsEnabled &&
+                    !f.Part<Button>("TrayUpdateAction").IsEnabled &&
                     f.Part<TextBlock>("QuestionText").Text == "External pause" &&
+                    !enPrimaryArea.IntersectsWith(Bounds(f.Part<Button>("ConfirmResume"), win)) &&
                     Bounds(f.Part<TextBlock>("QuestionText"), win).Right <
                     Bounds(f.Part<Button>("ConfirmResume"), win).Left &&
                     Bounds(f.Part<Button>("ConfirmResume"), win).Right <
                     Bounds(f.Part<Button>("CancelResume"), win).Left,
-                    "英文恢复确认框不遮挡下方双列显存/内存卡，且警告标题与 Proceed/Cancel 按钮零碰撞");
+                    "英文恢复确认框避开原 Resume 按钮热区、锁定托盘自更新入口，且三段零碰撞");
 
-                PressEscape(win);
+                // 逐一核验英文全部风险分支下 QuestionSubHint 渲染无省略截断（DesiredWidth <= ActualWidth）
+                var noMemSnap = new Snapshot { Instance = "srv-en-nomem", Model = "qwen4-35b-a3b", Paused = true,
+                    Used = Double.NaN, Total = Double.NaN };
+                View[] riskViews = new[] {
+                    extPaused,
+                    new View(Mode.External, ActionKind.Resume, noMemSnap, "Paused externally"),
+                    new View(Mode.Paused, ActionKind.Resume, cfgSnap, "Low VRAM") {
+                        Receipt = new Claim { Since = 10, Before = 23000, After = 1000 }
+                    },
+                    new View(Mode.Paused, ActionKind.Resume, noMemSnap, "Unknown VRAM") {
+                        Receipt = new Claim { Since = 11 }
+                    },
+                    new View(Mode.Paused, ActionKind.Resume, cfgSnap, "No release log") {
+                        Receipt = new Claim { Since = 12 }
+                    }
+                };
+                foreach (View rv in riskViews)
+                {
+                    if (f.Part<Grid>("Question").IsVisible) PressEscape(win);
+                    f.Display(rv);
+                    win.UpdateLayout();
+                    Rect rvPrimary = Bounds(f.Part<Button>("Primary"), win);
+                    Click(f.Part<Button>("Primary"));
+                    win.UpdateLayout();
+                    var sub = f.Part<TextBlock>("QuestionSubHint");
+                    var probeSub = new TextBlock {
+                        Text = sub.Text, FontFamily = win.FontFamily, FontSize = sub.FontSize, FontWeight = sub.FontWeight
+                    };
+                    probeSub.Measure(new Size(Double.PositiveInfinity, Double.PositiveInfinity));
+                    Check(f.Part<Grid>("Question").IsVisible &&
+                        !rvPrimary.IntersectsWith(Bounds(f.Part<Button>("ConfirmResume"), win)) &&
+                        probeSub.DesiredSize.Width <= sub.ActualWidth + 0.25,
+                        "英文确认副提示零渲染截断且热区隔离: [" + sub.Text + "] " +
+                        probeSub.DesiredSize.Width.ToString("0.00") + " <= " + sub.ActualWidth.ToString("0.00"));
+                }
+
+                // 验证托盘自更新进入 Applying 时立即收起 asking 确认框（HIGH-2）
+                Check(f.Part<Grid>("Question").IsVisible, "前置处于确认态");
+                f.UpdateTraySelf(new TrayUpdateStatus {
+                    CurrentVersion = curVer, TargetVersion = "1.6.0", Phase = TrayUpdatePhase.Applying,
+                    Message = "Restarting tray…"
+                });
+                win.UpdateLayout();
+                Check(!f.Part<Grid>("Question").IsVisible && !f.Part<Button>("LangBtn").IsEnabled,
+                    "托盘热自更新切换期间自动撤销未决恢复确认并锁定全局入口");
+                f.UpdateTraySelf(new TrayUpdateStatus { CurrentVersion = curVer, Phase = TrayUpdatePhase.Idle });
+
+                // 验证先 Display(多模型就绪) 再 UpdateUpgrade(Applying) 时全局与 ModelMenu 同步上锁（HIGH-2）
+                var multiEn = new Snapshot {
+                    Instance = "srv-multi-en", Model = "qwen4-35b-a3b", Selected = "qwen4-35b-a3b",
+                    Loaded = true, Used = 12000, Total = 24463,
+                    Models = new[] {
+                        new ModelOption("qwen4-35b-a3b", "loaded", 1000, 32768, true),
+                        new ModelOption("qwen3-8b", "unloaded", 1001, 8192, false)
+                    }
+                };
+                f.Display(new View(Mode.Ready, ActionKind.Pause, multiEn, "Ready"));
+                Check(f.Part<Button>("ModelMenu").IsEnabled && f.Part<Button>("OpenPanel").IsEnabled,
+                    "常规多模型就绪态允许切模与打开管理台");
+                f.UpdateUpgrade(new UpdateStatus {
+                    InstalledVersion = "0.11.0", TargetVersion = "0.12.0", Phase = UpdatePhase.Applying
+                });
+                win.UpdateLayout();
+                Check(!f.Part<Button>("ModelMenu").IsEnabled && !f.Part<Button>("OpenPanel").IsEnabled &&
+                    !f.Part<Button>("Primary").IsEnabled && !f.Part<Button>("Quit").IsEnabled &&
+                    !f.Part<Button>("IdleMenu").IsEnabled && !f.Part<Button>("Autorun").IsEnabled &&
+                    !f.Part<Button>("LangBtn").IsEnabled,
+                    "引擎二进制切换期间同步锁定多模型切换菜单及全部全局控件");
+                f.UpdateUpgrade(new UpdateStatus { InstalledVersion = "0.11.0", Phase = UpdatePhase.Idle });
+
                 var pausedKeepQuit = new View(Mode.Paused, ActionKind.Resume, cfgSnap, "Model unloaded");
                 f.Display(pausedKeepQuit);
                 f.UpdateTraySelf(new TrayUpdateStatus {
