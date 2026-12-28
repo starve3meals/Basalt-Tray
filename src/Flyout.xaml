@@ -413,9 +413,9 @@
         </Button>
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="TrayUpdateBtn" MinHeight="29" Padding="6,3"
-                  ToolTip="点击检查 Basalt Tray 托盘更新" AutomationProperties.Name="Basalt Tray v1.6.0，点击检查托盘更新">
+                  ToolTip="点击检查 Basalt Tray 托盘更新" AutomationProperties.Name="Basalt Tray v1.6.1，点击检查托盘更新">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock x:Name="FooterVersion" Text="Basalt Tray · v1.6.0" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11.5"/>
+              <TextBlock x:Name="FooterVersion" Text="Basalt Tray · v1.6.1" Foreground="{DynamicResource Quiet}" VerticalAlignment="Center" FontSize="11.5"/>
               <TextBlock x:Name="TrayUpdateBadge" Margin="5,0,0,0" FontSize="11.5" Foreground="{DynamicResource Link}" VerticalAlignment="Center" Visibility="Collapsed"/>
             </StackPanel>
           </Button>

@@ -419,7 +419,7 @@ namespace BasaltTray
         void Unload(Snapshot expected);
         void Load(Snapshot expected, string id);
         void Stop(Snapshot expected);
-        void Start();
+        Snapshot Start();
     }
 
     internal interface IGuard
@@ -636,7 +636,7 @@ namespace BasaltTray
 
         private Claim Reconcile(Snapshot s, long now)
         {
-            if (!s.Online) return null;
+            if (!s.Online || (s.Starting && s.Started == 0)) return null;
             var claim = store.Owner;
             if (claim == null) return null;
             // 已卸载的确认从收到响应时就生效，不能因等待显存刷新而重写活动基线。
@@ -1208,7 +1208,8 @@ namespace BasaltTray
             if (wasShared) return Shared(s);
             Claim owner = Reconcile(s, now);
             View v = State(s, now, owner);
-            if (passive) return v;
+            // 登录只负责确保服务运行，已有服务的空闲回收由正常轮询处理。
+            if (passive || (login && s.Online)) return v;
             if (clicked!=null && clicked.Action==ActionKind.SelectModel)
                 return SelectModel(clicked,s,v);
             if (clicked != null && (clicked.Action == ActionKind.Stop || clicked.Action == ActionKind.Restart))
@@ -1230,9 +1231,14 @@ namespace BasaltTray
                 if (start)
                 {
                     nextStart = now + 45;
-                    try { api.Start(); }
+                    Snapshot started;
+                    try { started = api.Start(); }
                     catch { nextStart = 0; throw; }
-                    return State(s, now, owner);
+                    long end = seconds();
+                    store.SyncModels(started);
+                    Observe(started, end);
+                    if (guard.Reserved) return Shared(started);
+                    return State(started, end, Reconcile(started, end));
                 }
                 if (!s.Online) return v;
 

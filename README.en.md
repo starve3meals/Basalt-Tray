@@ -54,7 +54,7 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 ### 4. Built-in Minisign Cryptography, Atomic Engine Rollback & Seamless Tray Self-Update
 - **Cryptographically Verified Engine Upgrades**: Includes a self-contained C# implementation of `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512` (Minisign) pinned to the official Basalt release public key, combined with single-handle `SHA-256` verification and pre-flight checks for NVIDIA driver major version, `uv.exe`, and disk space.
 - **Managed Asset Preservation & One-Click Rollback**: Performs atomic file swaps inside the GPU mutex while preserving `FFmpeg` / `cuBLAS` DLLs, model weights, configs, and manual backups. Retains the 2 most recent managed upgrade backups for `SHA-256`-verified one-click rollback.
-- **Zero-Downtime Tray Hot Self-Update**: Click `Basalt Tray · v1.6.0` in the footer to check for tray updates, verify archive `SHA-256` and assembly metadata, atomically swap the running executable in place, and hand off the singleton mutex via `--relaunch`—**without interrupting the running Basalt inference server**, while automatically syncing your installed OpenCode plugin.
+- **Zero-Downtime Tray Hot Self-Update**: Click `Basalt Tray · v1.6.1` in the footer to check for tray updates, verify archive `SHA-256` and assembly metadata, atomically swap the running executable in place, and hand off the singleton mutex via `--relaunch`—**without interrupting the running Basalt inference server**, while automatically syncing your installed OpenCode plugin.
 
 ### 5. Dynamic OpenCode Model Routing & Reasoning Variants
 - Companion plugin [`opencode/basalt-tray.js`](./opencode/basalt-tray.js) hooks `experimental.model.resolve` so every OpenCode agent bound to `basalt/tray-follow` dynamically follows your preferred model in real time without restarting sessions.
@@ -99,7 +99,7 @@ stateDiagram-v2
 
 ### Option A: Prebuilt Release (Recommended)
 
-1. Download `BasaltTray-v1.6.0-windows-x64.zip` from [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) (verify against `SHA256SUMS.txt` if desired) and extract it to a permanent folder (e.g., `D:\Basalt-Tray`).
+1. Download `BasaltTray-v1.6.1-windows-x64.zip` from [**Releases**](https://github.com/starve3meals/Basalt-Tray/releases/latest) (verify against `SHA256SUMS.txt` if desired) and extract it to a permanent folder (e.g., `D:\Basalt-Tray`).
 2. If your Basalt engine is installed outside the default `D:\Basalt` path, configure `paths.json` first (see [Configuration & Custom Paths](#configuration--custom-paths)).
 3. Register user-level shortcuts and launch the tray supervisor via PowerShell:
 
@@ -222,7 +222,7 @@ node --test tests\Follow.mjs
 ```
 
 ### CLI Flags
-- `--login`: Silent sign-in entry point; reuses a verified running engine or starts Basalt once with `--lazy`.
+- `--login` silently reuses a verified engine at sign-in or starts Basalt with `--lazy`. After the new process starts listening, the tray waits for the first model to register. Other models can finish registering in the background. Only sign-in startup retries timeouts, early exits and transient connection failures, once after 2 seconds and once more after 4 seconds. Manual starts make one attempt. See `%LOCALAPPDATA%\BasaltTray\startup.log` for startup history.
 - `--show`: Interactive Start Menu entry point; brings the existing tray flyout to the foreground if already running.
 - `--install-links`: Creates verified `Basalt Tray.lnk` Start Menu and Startup shortcuts for the current user (seamlessly compatible with legacy `Basalt 本地模型.lnk` shortcuts; refuses to overwrite unrelated items).
 - `--relaunch`: Internal handoff flag waiting for the previous tray instance to release its singleton mutex during hot self-update.

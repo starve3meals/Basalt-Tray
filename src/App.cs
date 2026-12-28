@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -12,7 +13,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Basalt Tray")]
 [assembly: AssemblyProduct("Basalt Tray")]
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
 [assembly: AssemblyDescription("Native Windows system tray supervisor for the Basalt local LLM engine")]
 
 namespace BasaltTray
@@ -23,6 +24,7 @@ namespace BasaltTray
     internal enum ErrorCode
     {
         StartupFault,
+        LoginStartFault,
         StatusPollFault,
         ServiceControlFault,
         ModelSwitchFault,
@@ -82,6 +84,59 @@ namespace BasaltTray
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>只为登录启动重试短暂故障。普通轮询和手动操作始终只执行一次。</summary>
+    internal static class ServiceStartup
+    {
+        private static bool Transient(Exception ex)
+        {
+            if (ex is Basalt.EarlyExitException || ex is TimeoutException) return true;
+            var socket = ex.GetBaseException() as SocketException;
+            return socket != null && (socket.SocketErrorCode == SocketError.TimedOut ||
+                socket.SocketErrorCode == SocketError.ConnectionReset ||
+                socket.SocketErrorCode == SocketError.ConnectionAborted ||
+                socket.SocketErrorCode == SocketError.NetworkDown);
+        }
+
+        // 单独保留启动记录，避免被后续轮询覆盖。仅写固定结果和故障代码，不写响应、路径或异常消息。
+        private static void Record(string home, bool login, int attempt, string result)
+        {
+            try
+            {
+                Directory.CreateDirectory(home);
+                string file = Path.Combine(home, "startup.log");
+                string line = DateTime.Now.ToString("s") + (login ? " 登录启动 " : " 手动启动 ") +
+                    attempt + " " + result + Environment.NewLine;
+                if (File.Exists(file) && new FileInfo(file).Length + Encoding.UTF8.GetByteCount(line) > 65536)
+                    File.WriteAllText(file, line);
+                else File.AppendAllText(file, line);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal static View Run(Controller control, View click, bool login, string home, Action<int> delay)
+        {
+            if (!login && (click == null || click.Action != ActionKind.Start)) return control.Step(click);
+            for (int attempt = 1; ; attempt++)
+            {
+                View view;
+                try { view = control.Step(click, login); }
+                catch (Exception ex)
+                {
+                    bool retry = login && attempt < 3 && Transient(ex);
+                    Record(home, login, attempt, ex.GetType().Name + " " + ex.HResult.ToString("X8") +
+                        (retry ? " 将重试" : " 已停止"));
+                    if (!retry) throw;
+                    // Step 已归还显卡锁。退避后重新读取状态，尊重期间出现的外部服务和显卡交接。
+                    delay(attempt * 2000);
+                    continue;
+                }
+                Record(home, login, attempt, (view.Data.Started > 0 ? "已注册 " : "") + view.Mode);
+                return view;
+            }
         }
     }
 
@@ -653,17 +708,20 @@ namespace BasaltTray
                 }
                 try
                 {
-                    return new StepOutcome { Result = control.Step(click, atLogin) };
+                    return new StepOutcome { Result = ServiceStartup.Run(control, click, atLogin, Paths.Home, Thread.Sleep) };
                 }
                 catch (Exception ex)
                 {
-                    ErrorCode code = click == null ? ErrorCode.StatusPollFault :
+                    ErrorCode code = atLogin ? ErrorCode.LoginStartFault : click == null ? ErrorCode.StatusPollFault :
                         (click.Action == ActionKind.SelectModel ? ErrorCode.ModelSwitchFault : ErrorCode.ServiceControlFault);
-                    ErrorLog.Record(Paths.Home, click == null ? "状态" : "操作", code, ex);
+                    ErrorLog.Record(Paths.Home, atLogin ? "登录启动" : click == null ? "状态" : "操作", code, ex);
                     string diag = click != null ? ExtractUserDiagnostic(ex) : null;
                     return new StepOutcome {
                         ActionNotice = diag,
-                        Result = View.Error(click == null ?
+                        Result = View.Error(atLogin ?
+                            I18n.T("登录时未能确认服务启动，请检查状态后手动启动",
+                                "Could not confirm startup at sign-in. Check the service and start it manually.") :
+                            click == null ?
                             I18n.T("无法确认服务状态，暂不操作，稍后自动重试",
                                 "Cannot verify service status; retrying automatically") :
                             (diag ?? I18n.T("操作未确认，正在重新核对服务状态",

@@ -130,7 +130,7 @@ namespace BasaltTray
         internal static string CurrentAssemblyDisplayVersion()
         {
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
-            if (v == null) return "1.6.0";
+            if (v == null) return "1.6.1";
             return v.Major.ToString(CultureInfo.InvariantCulture) + "." +
                 v.Minor.ToString(CultureInfo.InvariantCulture) + "." +
                 Math.Max(0, v.Build).ToString(CultureInfo.InvariantCulture);
@@ -139,7 +139,7 @@ namespace BasaltTray
         internal static string NormalizeThreePartVersion(string raw)
         {
             int[] parts;
-            if (!ReleaseInstaller.TryParseVersion(raw, out parts)) return "1.6.0";
+            if (!ReleaseInstaller.TryParseVersion(raw, out parts)) return "1.6.1";
             int major = parts.Length > 0 ? parts[0] : 0;
             int minor = parts.Length > 1 ? parts[1] : 0;
             int patch = parts.Length > 2 ? parts[2] : 0;

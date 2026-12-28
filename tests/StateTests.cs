@@ -68,11 +68,12 @@ namespace BasaltTray
                 RequireLock(s); Stops++;
                 Data.Instance = ""; Data.Loaded = false; Data.Paused = false;
             }
-            public void Start()
+            public Snapshot Start()
             {
                 RequireLock(null); Starts++;
                 if (Delays>0) Basalt.WaitForBinding(()=>{RequireLock(null);return --Delays==0;},ms=>false,5000);
                 if (OnStart != null) OnStart();
+                return Read();
             }
             public void Load(Snapshot s, string id)
             {

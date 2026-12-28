@@ -624,7 +624,8 @@ namespace BasaltTray
                 do
                 {
                     int c = stream.ReadByte();
-                    if (c < 0 || head.Length >= 16384)
+                    if (c < 0) throw new EndOfStreamException(I18n.T("响应头提前结束", "Truncated HTTP response header"));
+                    if (head.Length >= 16384)
                         throw new InvalidDataException(I18n.T("响应头异常", "Malformed HTTP response header"));
                     head.WriteByte((byte)c);
                     tail = (tail << 8) | c;
@@ -858,8 +859,28 @@ namespace BasaltTray
                 defEffort);
         }
 
+        // 监听先于首个模型注册。这一阶段没有服务快照，只有模型目录和注册进度。
+        private static bool CatalogOnly(Dictionary<string,object> info)
+        {
+            return Value(info,"service") as string == "basalt" && !info.ContainsKey("started") &&
+                !info.ContainsKey("loaded") && !info.ContainsKey("activity") && Value(info,"models") is IList;
+        }
+
         internal static Snapshot Parse(Dictionary<string,object> info, string stamp)
         {
+            var startup = Block(info, "startup");
+            if (CatalogOnly(info) && Value(startup,"state") as string == "starting" &&
+                !String.IsNullOrWhiteSpace(stamp))
+            {
+                var rows = (IList)info["models"];
+                if (rows.Count > 0)
+                {
+                    // 校验占位行，但不让尚未稳定的目录参与选模或暂停归属判断。
+                    foreach (object row in rows) ParseModel(row, null);
+                    return new Snapshot { Instance = stamp + "-starting", Starting = true,
+                        EngineVersion = NormalizeVersion(Value(info, "engine") as string) };
+                }
+            }
             var activity = Block(info, "activity");
             var running = Block(info, "concurrency");
             var machine = Block(info, "machine");
@@ -870,7 +891,6 @@ namespace BasaltTray
                 (info.ContainsKey("loading") ? !(info["loading"] is bool) : !info.ContainsKey("models")) ||
                 Value(activity, "in_flight") == null || String.IsNullOrWhiteSpace(stamp))
                 throw new InvalidDataException(I18n.T("无法识别服务状态", "Unrecognized service status payload"));
-            var startup = Block(info, "startup");
             var vision = Block(info, "vision");
             string visionErr = "";
             if (vision != null && Flag(vision, "enabled") && !Flag(vision, "available"))
@@ -1132,13 +1152,22 @@ namespace BasaltTray
             }
         }
 
-        /// <summary>查询本机 Basalt 状态。断开连接返回离线状态，身份不明或协议异常时拒绝操作。</summary>
-        public Snapshot Read()
+        private Snapshot ReadStatus(bool binding = false)
         {
             string stamp;
             var info = Call("/v1/status", null, null, out stamp);
-            var snap = info == null ? new Snapshot() : Parse(info, stamp);
-            AttachConfigAndPackObservation(snap, snap.Online ? snap.Instance : "");
+            // 引擎分开采样服务和注册表。首个服务恰在两次采样之间注册时，只复核一次，仍须完整解析。
+            if (binding && CatalogOnly(info) && Value(Block(info,"startup"),"state") as string == "ready")
+                info = Call("/v1/status", null, null, out stamp);
+            return info == null ? new Snapshot() : Parse(info, stamp);
+        }
+
+        /// <summary>查询本机 Basalt 状态。断开连接返回离线状态，身份不明或协议异常时拒绝操作。</summary>
+        public Snapshot Read()
+        {
+            var snap = ReadStatus();
+            if (!snap.Starting || snap.Started > 0)
+                AttachConfigAndPackObservation(snap, snap.Online ? snap.Instance : "");
             return snap;
         }
 
@@ -1404,32 +1433,61 @@ namespace BasaltTray
             ReleaseInstaller.WaitBinariesUnlocked(Paths.Root, 6000);
         }
 
-        // 保持同线程的显卡锁直到实际可连接，避免 MCP 将启动中的服务误判为离线。
+        internal sealed class EarlyExitException : IOException
+        {
+            internal EarlyExitException() : base(I18n.T("引擎在就绪前退出", "Engine exited before startup completed")) { }
+        }
+
+        // 同线程保持显卡锁。只在等待预算内发起探测，已返回的有效快照不因跨过截止点而丢弃。
         internal static void WaitForBinding(Func<bool> online, Func<int,bool> exited, int timeoutMs)
         {
             var elapsed = Stopwatch.StartNew();
-            while (elapsed.ElapsedMilliseconds < timeoutMs)
+            long remaining;
+            while ((remaining = timeoutMs - elapsed.ElapsedMilliseconds) > 0)
             {
-                bool stopped = exited(150);
-                if (online()) return;
-                if (stopped) throw new IOException(I18n.T("引擎已退出", "Engine process exited unexpectedly"));
+                if (exited((int)Math.Min(150, remaining))) throw new EarlyExitException();
+                if (elapsed.ElapsedMilliseconds >= timeoutMs) break;
+                try
+                {
+                    if (online()) return;
+                }
+                catch (EndOfStreamException)
+                {
+                    // 不把仍在运行的服务返回的损坏响应归为进程早退。
+                    remaining = Math.Max(0, timeoutMs - elapsed.ElapsedMilliseconds);
+                    if (exited((int)Math.Min(150, remaining))) throw new EarlyExitException();
+                    throw;
+                }
             }
-            throw new TimeoutException(I18n.T("引擎未及时开始监听", "Engine did not start listening in time"));
+            throw new TimeoutException(I18n.T("引擎未在时限内就绪", "Engine did not become ready in time"));
         }
 
-        /// <summary>核对配置，后台启动本机服务并确认监听。启动失败或超时会报告异常。</summary>
-        public void Start()
+        internal static bool BindingReady(Snapshot state, uint actualLauncher, uint expectedLauncher)
+        {
+            if (!state.Online) return false;
+            if (actualLauncher != expectedLauncher)
+                throw new InvalidDataException(I18n.T("监听进程与本次启动不符", "Unexpected engine launcher"));
+            // 首个模型已有完整服务快照即可解除启动作业保护，其他模型注册期间界面仍限制操作。
+            return state.Started > 0;
+        }
+
+        /// <summary>核对配置并返回已验证的服务快照。仅新启动的进程需等待首个模型注册，失败或超时会报告异常。</summary>
+        public Snapshot Start()
         {
             var cfg = ParseConfigFile(Paths.Config);
             ValidateServerConfig(cfg);
-            if (Read().Online) return;
+            Snapshot state = ReadStatus();
+            if (state.Online) return state;
             string managedKeyFile = Path.Combine(Paths.Home, "api-key.txt");
             string keyToken = ReadApiKeyFromFile(managedKeyFile, true);
             string args = "serve --config \"" + Paths.Config + "\" --lazy";
             if (!String.IsNullOrEmpty(keyToken))
                 args += " --api-key-file \"" + managedKeyFile + "\"";
-            Launch.UntilReady(Paths.Engine, args, Paths.Root,
-                id => Read().Online && peer.Launcher == id, 45000);
+            Launch.UntilReady(Paths.Engine, args, Paths.Root, id => {
+                state = ReadStatus(true);
+                return BindingReady(state, peer.Launcher, id);
+            }, 45000);
+            return state;
         }
     }
 }
