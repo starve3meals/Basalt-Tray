@@ -1471,13 +1471,19 @@ namespace BasaltTray
             return state.Started > 0;
         }
 
-        /// <summary>核对配置并返回已验证的服务快照。仅新启动的进程需等待首个模型注册，失败或超时会报告异常。</summary>
-        public Snapshot Start()
+        /// <summary>核对配置并返回已验证的服务快照。维护操作须新建进程，启动失败或超时会报告异常。</summary>
+        /// <param name="requireNew">为真时拒绝复用其他程序在停服后启动的实例。</param>
+        public Snapshot Start(bool requireNew = false)
         {
             var cfg = ParseConfigFile(Paths.Config);
             ValidateServerConfig(cfg);
             Snapshot state = ReadStatus();
-            if (state.Online) return state;
+            if (state.Online)
+            {
+                if (requireNew) throw new InvalidOperationException(I18n.T("已有其他服务启动，已取消本次启动",
+                    "Another service is already running. Launch cancelled."));
+                return state;
+            }
             string managedKeyFile = Path.Combine(Paths.Home, "api-key.txt");
             string keyToken = ReadApiKeyFromFile(managedKeyFile, true);
             string args = "serve --config \"" + Paths.Config + "\" --lazy";

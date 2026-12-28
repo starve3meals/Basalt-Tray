@@ -419,7 +419,7 @@ namespace BasaltTray
         void Unload(Snapshot expected);
         void Load(Snapshot expected, string id);
         void Stop(Snapshot expected);
-        Snapshot Start();
+        Snapshot Start(bool requireNew = false);
     }
 
     internal interface IGuard
@@ -816,6 +816,73 @@ namespace BasaltTray
             }
         }
 
+        // 维护过程中只允许操作本次启动的进程。失败清理不得重新认领端口上的其他服务。
+        private Snapshot StartForMaintenance()
+        {
+            nextStart = seconds() + 45;
+            try { return api.Start(true); }
+            finally { nextStart = 0; }
+        }
+
+        private static void RequireMaintenanceProcess(Snapshot launched, Snapshot live)
+        {
+            string stamp = launched == null ? "" : Peer.ExtractProcessStamp(launched.Instance);
+            if (String.IsNullOrEmpty(stamp) || stamp != Peer.ExtractProcessStamp(live.Instance) ||
+                (live.Starting && live.Started == 0))
+                throw new InvalidOperationException(I18n.T("无法确认本次启动的服务，已停止操作",
+                    "Cannot verify the service started by this operation. No further action taken."));
+        }
+
+        private void StopFailedLaunch(Snapshot launched)
+        {
+            Snapshot live = api.Read();
+            if (live.Online)
+            {
+                RequireMaintenanceProcess(launched, live);
+                Snapshot drained = DrainBeforeStop(live);
+                if (drained.Online) api.Stop(drained);
+            }
+            store.Owner = null;
+        }
+
+        private void RestoreMaintenancePause(Snapshot launched)
+        {
+            var started = api.Read();
+            RequireMaintenanceProcess(launched, started);
+            string res = api.Pause(started);
+            if (res != "unloaded" && res != "not loaded" && res != "busy")
+                throw new InvalidDataException(I18n.T("恢复暂停状态未确认", "Failed to confirm restored pause state"));
+
+            // 先暂停本次启动的进程，再等目录稳定后记录归属。注册跨过暂停回执时，目录摘要可能改变。
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Snapshot pausedAck;
+            while (true)
+            {
+                pausedAck = api.Read();
+                RequireMaintenanceProcess(launched, pausedAck);
+                if (!pausedAck.Paused || pausedAck.Held || (!started.Starting && pausedAck.Instance != started.Instance))
+                    throw new InvalidDataException(I18n.T("暂停回执与新启动实例不一致",
+                        "Pause receipt did not match newly started instance"));
+                if (!pausedAck.Starting) break;
+                if (elapsed.ElapsedMilliseconds >= 45000)
+                    throw new TimeoutException(I18n.T("未能及时确认暂停后的模型目录",
+                        "Timed out verifying the model list after pausing"));
+                Thread.Sleep(150);
+            }
+            store.Owner = new Claim {
+                Instance = pausedAck.Instance,
+                Since = seconds(),
+                Pending = res == "busy",
+                Model = pausedAck.Model,
+                Run = run,
+                Requests = pausedAck.Requests,
+                Last = pausedAck.Last,
+                Admitted = pausedAck.InFlight,
+                Attempts = 1,
+                CheckAt = 0
+            };
+        }
+
         /// <summary>
         /// 在同一串行与显卡交接互斥锁内执行阶段二停机升级与自动回滚；若恰逢忙碌或交接则不改动现场并返回延后原因。
         /// </summary>
@@ -900,41 +967,11 @@ namespace BasaltTray
                     observed = "";
                 }
 
-                Action restorePauseIfNeeded = () => {
-                    Snapshot started = api.Read();
-                    if (!started.Online)
-                        throw new IOException(I18n.T("启动后未检测到在线服务", "Service did not come online after launch"));
-                    if (keepPaused)
-                    {
-                        string res = api.Pause(started);
-                        if (res != "unloaded" && res != "not loaded" && res != "busy")
-                            throw new InvalidDataException(I18n.T("恢复暂停状态未确认", "Failed to confirm restored pause state"));
-                        Snapshot pausedAck = api.Read();
-                        if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
-                            !pausedAck.Paused || pausedAck.Held)
-                            throw new InvalidDataException(I18n.T("暂停回执与新启动实例不一致",
-                                "Pause receipt did not match newly started instance"));
-                        store.Owner = new Claim {
-                            Instance = pausedAck.Instance,
-                            Since = seconds(),
-                            Pending = res == "busy",
-                            Model = pausedAck.Model,
-                            Run = run,
-                            Requests = pausedAck.Requests,
-                            Last = pausedAck.Last,
-                            Admitted = pausedAck.InFlight,
-                            Attempts = 1,
-                            CheckAt = 0
-                        };
-                    }
-                };
-
+                Snapshot launched = null;
                 Action startAndRestoreState = () => {
                     if (!wasOnline) return;
-                    nextStart = seconds() + 45;
-                    try { api.Start(); }
-                    finally { nextStart = 0; }
-                    if (keepPaused) restorePauseIfNeeded();
+                    Snapshot restored = StartForMaintenance();
+                    if (keepPaused) RestoreMaintenancePause(restored);
                 };
 
                 bool enteredInstaller = false;
@@ -952,30 +989,22 @@ namespace BasaltTray
                         () => {
                             enteredInstaller = true;
                             if (!wasOnline) return;
-                            nextStart = seconds() + 45;
-                            try { api.Start(); }
-                            finally { nextStart = 0; }
+                            launched = StartForMaintenance();
                             Snapshot verify = api.Read();
                             if (!verify.Online)
                                 throw new IOException(I18n.T("新版 Basalt 启动后未上线",
                                     "Upgraded Basalt did not come online after launch"));
+                            RequireMaintenanceProcess(launched, verify);
                             if (!String.IsNullOrEmpty(verify.EngineVersion) &&
                                 ReleaseInstaller.CompareVersions(verify.EngineVersion, toVersion) != 0)
                                 throw new InvalidDataException(I18n.T(
                                     "运行中的引擎版本（" + verify.EngineVersion + "）与目标版本（" + toVersion + "）不一致",
                                     "Running engine version (" + verify.EngineVersion + ") does not match target (" + toVersion + ")"));
-                            if (keepPaused) restorePauseIfNeeded();
+                            if (keepPaused) RestoreMaintenancePause(launched);
                         },
                         () => {
                             enteredInstaller = true;
-                            Snapshot live = api.Read();
-                            if (live.Online)
-                            {
-                                try { api.Pause(live); live = api.Read(); }
-                                catch (Exception) { }
-                                if (live.Online) api.Stop(live);
-                            }
-                            store.Owner = null;
+                            StopFailedLaunch(launched);
                         },
                         () => {
                             enteredInstaller = true;
@@ -1092,41 +1121,11 @@ namespace BasaltTray
                     observed = "";
                 }
 
-                Action restorePauseIfNeeded = () => {
-                    Snapshot started = api.Read();
-                    if (!started.Online)
-                        throw new IOException(I18n.T("启动后未检测到在线服务", "Service did not come online after launch"));
-                    if (keepPaused)
-                    {
-                        string res = api.Pause(started);
-                        if (res != "unloaded" && res != "not loaded" && res != "busy")
-                            throw new InvalidDataException(I18n.T("恢复暂停状态未确认", "Failed to confirm restored pause state"));
-                        Snapshot pausedAck = api.Read();
-                        if (!pausedAck.Online || pausedAck.Instance != started.Instance ||
-                            !pausedAck.Paused || pausedAck.Held)
-                            throw new InvalidDataException(I18n.T("暂停回执与新启动实例不一致",
-                                "Pause receipt did not match newly started instance"));
-                        store.Owner = new Claim {
-                            Instance = pausedAck.Instance,
-                            Since = seconds(),
-                            Pending = res == "busy",
-                            Model = pausedAck.Model,
-                            Run = run,
-                            Requests = pausedAck.Requests,
-                            Last = pausedAck.Last,
-                            Admitted = pausedAck.InFlight,
-                            Attempts = 1,
-                            CheckAt = 0
-                        };
-                    }
-                };
-
+                Snapshot launched = null;
                 Action startAndRestoreState = () => {
                     if (!wasOnline) return;
-                    nextStart = seconds() + 45;
-                    try { api.Start(); }
-                    finally { nextStart = 0; }
-                    if (keepPaused) restorePauseIfNeeded();
+                    Snapshot restored = StartForMaintenance();
+                    if (keepPaused) RestoreMaintenancePause(restored);
                 };
 
                 bool enteredRollback = false;
@@ -1142,30 +1141,22 @@ namespace BasaltTray
                         () => {
                             enteredRollback = true;
                             if (!wasOnline) return;
-                            nextStart = seconds() + 45;
-                            try { api.Start(); }
-                            finally { nextStart = 0; }
+                            launched = StartForMaintenance();
                             Snapshot verify = api.Read();
                             if (!verify.Online)
                                 throw new IOException(I18n.T("回滚后的 Basalt 启动后未上线",
                                     "Rolled-back Basalt did not come online after launch"));
+                            RequireMaintenanceProcess(launched, verify);
                             if (!String.IsNullOrEmpty(verify.EngineVersion) &&
                                 ReleaseInstaller.CompareVersions(verify.EngineVersion, backup.FromVersion) != 0)
                                 throw new InvalidDataException(I18n.T(
                                     "运行中的引擎版本（" + verify.EngineVersion + "）与回滚目标版本（" + backup.FromVersion + "）不一致",
                                     "Running engine version (" + verify.EngineVersion + ") does not match rollback target (" + backup.FromVersion + ")"));
-                            if (keepPaused) restorePauseIfNeeded();
+                            if (keepPaused) RestoreMaintenancePause(launched);
                         },
                         () => {
                             enteredRollback = true;
-                            Snapshot live = api.Read();
-                            if (live.Online)
-                            {
-                                try { api.Pause(live); live = api.Read(); }
-                                catch (Exception) { }
-                                if (live.Online) api.Stop(live);
-                            }
-                            store.Owner = null;
+                            StopFailedLaunch(launched);
                         },
                         () => {
                             enteredRollback = true;

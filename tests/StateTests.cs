@@ -18,7 +18,8 @@ namespace BasaltTray
             internal bool Occupied, Refuse, FailPause, FailResume, Stuck, TakeOver, DropNextRead;
             internal int Pauses, Starts, Resumes, Unloads, Locks, Delays, Loads, Stops;
             internal string DiskVersion = "0.10.0";
-            internal Action AfterLoad, AfterUnload, OnStart;
+            internal Action AfterLoad, AfterUnload, OnStart, AfterStart;
+            internal Action<bool> BeforeStart;
             internal long? Used = 22000;
             private bool held;
             internal Action OnLock, DuringCounters, DuringPause;
@@ -68,12 +69,16 @@ namespace BasaltTray
                 RequireLock(s); Stops++;
                 Data.Instance = ""; Data.Loaded = false; Data.Paused = false;
             }
-            public Snapshot Start()
+            public Snapshot Start(bool requireNew = false)
             {
                 RequireLock(null); Starts++;
+                if (BeforeStart != null) BeforeStart(requireNew);
+                if (requireNew && Data.Online) throw new InvalidOperationException("已有其他服务启动");
                 if (Delays>0) Basalt.WaitForBinding(()=>{RequireLock(null);return --Delays==0;},ms=>false,5000);
                 if (OnStart != null) OnStart();
-                return Read();
+                var launched = Read();
+                if (AfterStart != null) AfterStart();
+                return launched;
             }
             public void Load(Snapshot s, string id)
             {

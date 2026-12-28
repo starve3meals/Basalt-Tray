@@ -377,15 +377,19 @@ namespace BasaltTray
             // 正向执行 0.10.0 -> 0.11.0 升级
             r.OnStart = () => {
                 r.DiskVersion = "0.11.0";
-                r.Data.Instance = "server-11";
+                r.Data.Instance = "101-500-registering";
                 r.Data.EngineVersion = "0.11.0";
                 r.Data.Loaded = false;
                 r.Data.Paused = false;
+                r.Data.Started = 1000;
+                r.Data.Starting = true;
+                r.DuringPause = () => { r.Data.Starting = false; r.Data.Instance = "101-500-complete"; };
             };
             var upgraded = r.Engine.ApplyStagedUpdate(env, basaltRoot, Path.Combine(basaltRoot, "basalt_config.json"),
                 "0.11.0", 580, false, stage11, hashes11, out deferred);
             Check(deferred == null && upgraded.Mode == Mode.Paused && upgraded.Action == ActionKind.Resume &&
                 upgraded.Data.EngineVersion == "0.11.0", "升级成功并继承升级前的本托盘暂停状态");
+            Check(r.Store.Owner.Instance == "101-500-complete", "暂停跨越目录注册时按同一进程的最终目录记录归属");
             Check(File.ReadAllText(Path.Combine(basaltRoot, @"bin\basalt.exe")) == "EXE-0.11.0" &&
                 File.Exists(Path.Combine(basaltRoot, @"serve\added_in_11.py")) &&
                 File.Exists(Path.Combine(basaltRoot, @"serve\historical_user_edited.py")),
@@ -602,6 +606,64 @@ namespace BasaltTray
 
             string trackedInDrive = Path.Combine(storeDir, "release-files.json");
             if (File.Exists(trackedInDrive)) File.Delete(trackedInDrive);
+        }
+
+        // 停服到启动之间若被其他实例抢占，升级与反向恢复均不能操作占用端口的进程。
+        private static void MaintenanceOwnershipScenarios(string sandbox)
+        {
+            var env = new FakeUpdateEnv { UvPath = Path.Combine(sandbox, "uv.exe"), Driver = 585 };
+            string zip = Path.Combine(sandbox, "basalt-v0.11.0-windows-x64.zip");
+            foreach (bool rollback in new[] { false, true })
+            {
+                var r = new Rig();
+                string root = Path.Combine(sandbox, rollback ? "rollback-race" : "upgrade-race");
+                Directory.CreateDirectory(Path.Combine(root, "bin"));
+                File.WriteAllText(Path.Combine(root, @"bin\basalt.exe"), "EXE-0.10.0");
+                string cfg = Path.Combine(root, "basalt_config.json");
+                File.WriteAllText(cfg, "{\"version\":2}");
+                string stage = Path.Combine(root, "staging");
+                var hashes = ReleaseInstaller.ExtractToStaging(zip, stage, CancellationToken.None);
+                string deferred, restored;
+                r.Data.EngineVersion = "0.10.0";
+                if (rollback)
+                {
+                    r.OnStart = () => {
+                        r.Data.Instance = "201-100-registered";
+                        r.Data.EngineVersion = "0.11.0";
+                    };
+                    r.Engine.ApplyStagedUpdate(env, root, cfg, "0.11.0", 580, false, stage, hashes, out deferred);
+                }
+                int stops = r.Stops, pauses = r.Pauses;
+                bool newOnly = false;
+                r.BeforeStart = requireNew => {
+                    newOnly = requireNew;
+                    if (!rollback)
+                    {
+                        r.Data.Instance = "202-200-starting";
+                        r.Data.Starting = true;
+                        r.Data.EngineVersion = "0.11.0";
+                    }
+                };
+                if (rollback)
+                {
+                    var backup = ReleaseInstaller.FindRollbackCandidate(root, "0.11.0");
+                    r.OnStart = () => {
+                        r.Data.Instance = "203-300-registered";
+                        r.Data.EngineVersion = "0.10.0";
+                    };
+                    // 本次启动已返回，下一次读取时 PID 相同但创建时间不同。
+                    r.AfterStart = () => r.Data.Instance = "203-400-registered";
+                    Reject<InvalidOperationException>(() => r.Engine.ApplyRollback(env, root, cfg,
+                        backup.BackupDir, out restored, out deferred), "回滚拒绝已替换的实例");
+                }
+                else
+                    Reject<InvalidOperationException>(() => r.Engine.ApplyStagedUpdate(env, root, cfg,
+                        "0.11.0", 580, false, stage, hashes, out deferred), "升级拒绝抢先监听的实例");
+                Check(newOnly && r.Stops == stops + 1 && r.Pauses == pauses + 1 && !r.Data.Paused &&
+                    r.Data.Instance == (rollback ? "203-400-registered" : "202-200-starting"),
+                    "只排空停服前的原进程，失败清理不接管其他实例");
+                File.Delete(Path.Combine(r.Store.DirectoryPath, "release-files.json"));
+            }
         }
 
         private static void CoordinatorCancelRaceScenarios(string sandbox)
@@ -965,6 +1027,7 @@ namespace BasaltTray
                 CryptoVectors();
                 ArchiveSecurityScenarios(sandbox);
                 UpgradeAndRollbackScenarios(sandbox);
+                MaintenanceOwnershipScenarios(sandbox);
                 CoordinatorCancelRaceScenarios(sandbox);
                 DiagnosticsAndGpuCounterScenarios(sandbox);
                 MaintenanceFlyoutScenarios();
