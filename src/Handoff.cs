@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -87,6 +88,18 @@ namespace BasaltTray
             return Math.Abs(unix - Seconds(born)) < 0.01;
         }
 
+        // 只核对本次补载留下的失败摘要，不显示或保存 Basalt 错误正文。
+        private static bool SameRefusal(ModelOption target, Dictionary<string, object> data)
+        {
+            var expected = Value(data, "retry_error_sha256") as string;
+            if (String.IsNullOrWhiteSpace(target.Error) || String.IsNullOrEmpty(expected)) return false;
+            using (var sha = SHA256.Create())
+            {
+                var digest = sha.ComputeHash(Encoding.UTF8.GetBytes(target.Error.Trim()));
+                return BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant() == expected;
+            }
+        }
+
         private static bool SameService(Snapshot s, Dictionary<string, object> data, out string original)
         {
             original = null;
@@ -105,7 +118,12 @@ namespace BasaltTray
             foreach (var model in s.Models)
                 if (model.Created <= 0 || Seconds(Value(catalog, model.Id)) != model.Created) return false;
             var target = s.Find(Value(data, "model_id") as string);
-            if (target == null || target.State == "failed") return false;
+            if (target == null) return false;
+            string state = Value(data, "return_state") as string;
+            if (target.State == "failed" && ((state != "waiting_model" && state != "restoring") ||
+                !SameRefusal(target, data))) return false;
+            if (state == "waiting_model" && target.State != "failed" && data.ContainsKey("retry_error_sha256"))
+                return false;
             original = target.Id;
             return true;
         }
@@ -153,8 +171,9 @@ namespace BasaltTray
                 if (state == "waiting_model")
                 {
                     // 多模型服务已接受唤醒。原权重仍未就绪，不把开放接单当成交接完成。
-                    if (s.Paused || !s.Multiple || !Object.Equals(Value(data, "wake_sent"), true) ||
-                        s.Find(result.OriginalModel).State != "unloaded") return review;
+                    if (s.Paused || !s.Multiple || !Object.Equals(Value(data, "wake_sent"), true)) return review;
+                    var model = s.Find(result.OriginalModel);
+                    if (model.State != "unloaded" && model.State != "failed") return review;
                     result.Phase = HandoffPhase.Model;
                     return result;
                 }

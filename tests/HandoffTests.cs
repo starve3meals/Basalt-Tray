@@ -133,6 +133,22 @@ namespace BasaltTray
             data.Busy = true;
             Check(read(false).Phase == HandoffPhase.Review, "其他请求活跃时停止承诺自动补载");
             data.Busy = false;
+            var target = data.Models[1];
+            data.Models[1] = new ModelOption("second","failed",1010,0,false,false,"CUDA error: out of memory");
+            Check(read(false).Phase == HandoffPhase.Review, "一般的失败行不能充当补载授权");
+            rec["retry_error_sha256"] = "5a4ad0358edb4c391534ceaec84f9fa791e88121df7d4462a66dd2d7b8da4671";
+            save();
+            Check(read(false).Phase == HandoffPhase.Model && read(false).OriginalModel == "second",
+                "确认同一次资源拒绝后显示补载等待");
+            reject("retry_error_sha256", "mismatch");
+            reject("wake_sent", false);
+            reject("return_state", "waiting_gpu");
+            save();
+            data.Models[1] = new ModelOption("second","failed",1010,0,false,false,"unrelated startup failure");
+            Check(read(false).Phase == HandoffPhase.Review, "拒绝原因改变时不再承诺自动补载");
+            data.Models[1] = target;
+            Check(read(false).Phase == HandoffPhase.Review, "失败行被外部清空时不复用原拒绝");
+            rec.Remove("retry_error_sha256");
             rec["return_state"] = "restoring";
             rec["return_checked_at"] = now - 100;
             data.Paused = false;
