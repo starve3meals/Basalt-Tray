@@ -66,6 +66,33 @@ namespace BasaltTray
             reject("free_mib", 21575);
             reject("free_mib", "20826");
             reject("reload_mib", 0);
+            rec["return_state"] = "waiting_gpu";
+            rec["model_id"] = "first";
+            rec["free_mib"] = 21179;
+            save();
+            var gpuWait = read(false);
+            Check(gpuWait.Phase == HandoffPhase.Gpu && gpuWait.Badge == "等待显卡" &&
+                gpuWait.MissingMiB == 0 && !gpuWait.Detail.Contains("MiB") && read(true).Phase == gpuWait.Phase,
+                "旧估算差 396 MiB 不能当成加载要求，持锁和退避期间均不显示缺口");
+            reject("model_id", "another");
+            reject("model_id", null);
+            reject("wake_sent", true);
+            reject("return_checked_at", now - 31);
+            rec["free_mib"] = null;
+            save();
+            Check(read(false).Phase == HandoffPhase.Gpu, "拒绝后尚无新显存读数仍可等待");
+            data.Busy = true;
+            Check(read(false).Phase == HandoffPhase.Review, "活跃请求与等待交接冲突");
+            data.Busy = false;
+            rec["return_state"] = "waiting_model";
+            rec["wake_sent"] = true;
+            data.Paused = false;
+            save();
+            Check(read(false).Phase == HandoffPhase.Review, "单模型不接受等待补载记录");
+            rec.Remove("wake_sent");
+            rec.Remove("model_id");
+            rec["return_state"] = "waiting_memory";
+            rec["free_mib"] = 20826;
             save();
             data.Paused = false;
             Check(read(false).Phase == HandoffPhase.Review, "暂停已解除时不再承诺自动归还");
@@ -86,8 +113,27 @@ namespace BasaltTray
             rec["return_state"] = "checking_queue";
             save();
             Check(read(false).Phase == HandoffPhase.Checking, "无法确认队列时独立提示");
-            rec["return_state"] = "restoring";
+            rec["return_state"] = "waiting_model";
             rec["wake_sent"] = true;
+            save();
+            Check(read(false).Phase == HandoffPhase.Review, "仍暂停时不能显示已解除暂停");
+            data.Paused = false;
+            var modelWait = read(false);
+            Check(modelWait.Phase == HandoffPhase.Model && modelWait.OriginalModel == "second" &&
+                modelWait.Badge == "等待加载" && modelWait.Detail.Contains("服务已恢复") &&
+                read(true).Phase == HandoffPhase.Model, "已唤醒仅等待补载原模型，不宣称权重就绪");
+            reject("model_id", "missing");
+            reject("wake_sent", false);
+            reject("return_checked_at", now - 31);
+            reject("identity", new object[] {101, born, new Dictionary<string,int> {{"first",1000},{"second",1011}}});
+            save();
+            data.Loaded = true;
+            Check(read(false).Phase == HandoffPhase.Review, "其他模型已接管时停止承诺自动补载");
+            data.Loaded = false;
+            data.Busy = true;
+            Check(read(false).Phase == HandoffPhase.Review, "其他请求活跃时停止承诺自动补载");
+            data.Busy = false;
+            rec["return_state"] = "restoring";
             rec["return_checked_at"] = now - 100;
             data.Paused = false;
             data.Loading = true;
@@ -106,6 +152,16 @@ namespace BasaltTray
             Check(v.Mode == Mode.Handoff && v.Action == ActionKind.None && !v.CanManageService && !v.CanApplyUpdate &&
                 v.Detail.Contains("749 MiB") && r.Locks + r.Resumes + r.Starts + r.Loads == 0,
                 "显示自动归还时仍禁用服务、切换和更新，不代发唤醒");
+            foreach (var status in new[] {gpuWait, modelWait})
+            {
+                r.Handoff = status;
+                r.Data.Paused = status.Phase == HandoffPhase.Gpu;
+                var pending = r.Look();
+                Check(pending.Mode == Mode.Handoff && pending.Action == ActionKind.None &&
+                    !pending.CanManageService && !pending.CanApplyUpdate && pending.Detail == status.Detail &&
+                    r.Locks + r.Resumes + r.Starts + r.Loads == 0, "退避与补载只读，不抢占控制权");
+            }
+            r.Data.Paused = true;
             r.Handoff = new HandoffStatus { Phase = HandoffPhase.Review };
             I18n.SetCurrent(UiLanguage.EnUs);
             var english = r.Engine.RelocalizeView(v);

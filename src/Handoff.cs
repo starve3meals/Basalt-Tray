@@ -10,13 +10,13 @@ using System.Web.Script.Serialization;
 namespace BasaltTray
 {
     /// <summary>交接期间的展示阶段。所有阶段都沿用同一组只读限制。</summary>
-    internal enum HandoffPhase { Managed, Memory, Queue, Checking, Restoring, Review }
+    internal enum HandoffPhase { Managed, Memory, Gpu, Model, Queue, Checking, Restoring, Review }
 
     /// <summary>从 MCP 的交接快照生成提示。任何读取或验证结果都不能授予显卡控制权。</summary>
     internal struct HandoffStatus
     {
         internal HandoffPhase Phase;
-        internal int MissingMiB;       // 最近一次归还检查的显存缺口，仅在等待显存时有效。
+        internal int MissingMiB;       // 仅旧版 MCP 明确按显存差额等待时展示，单位 MiB。
         internal string OriginalModel; // 多模型目录中已核对的原驻留模型别名，未确认时为空。
 
         internal string Badge
@@ -26,6 +26,8 @@ namespace BasaltTray
                 switch (Phase)
                 {
                     case HandoffPhase.Memory: return I18n.T("等待显存", "Waiting for VRAM");
+                    case HandoffPhase.Gpu: return I18n.T("等待显卡", "GPU busy");
+                    case HandoffPhase.Model: return I18n.T("等待加载", "Load pending");
                     case HandoffPhase.Queue: return I18n.T("等待队列", "Queue busy");
                     case HandoffPhase.Checking: return I18n.T("核对队列", "Checking queue");
                     case HandoffPhase.Restoring: return I18n.T("恢复中", "Resuming");
@@ -49,8 +51,12 @@ namespace BasaltTray
                     case HandoffPhase.Memory:
                         string gap = MissingMiB.ToString(CultureInfo.InvariantCulture) + " MiB";
                         return I18n.T("显存还差 " + gap + "，充足后自动恢复", "Needs " + gap + " more to auto-resume");
+                    case HandoffPhase.Gpu:
+                        return I18n.T("显卡可用后自动恢复原模型", "Will resume when the GPU is free");
+                    case HandoffPhase.Model:
+                        return I18n.T("服务已恢复，等待加载原模型", "Service resumed, model load pending");
                     case HandoffPhase.Queue:
-                        return I18n.T("ComfyUI 队列空闲后再检查显存", "Waiting for ComfyUI before VRAM check");
+                        return I18n.T("ComfyUI 队列空闲后再检查显卡", "Waiting for the ComfyUI queue to clear");
                     case HandoffPhase.Checking:
                         return I18n.T("正在确认 ComfyUI 队列是否空闲", "Checking the ComfyUI queue status");
                     case HandoffPhase.Restoring:
@@ -90,7 +96,10 @@ namespace BasaltTray
             if (id == null || id.Count != 3 || !(id[0] is int) || stamp.Length != 3 ||
                 stamp[0] != id[0].ToString() || !Int64.TryParse(stamp[1], out ticks) || !SameStart(ticks, id[1]))
                 return false;
-            if (!s.Multiple) return s.Started > 0 && Seconds(id[2]) == s.Started;
+            if (!s.Multiple)
+                return s.Started > 0 && Seconds(id[2]) == s.Started &&
+                    (!data.ContainsKey("model_id") || (!String.IsNullOrEmpty(s.Model) &&
+                        String.Equals(s.Model, Value(data, "model_id") as string, StringComparison.Ordinal)));
             var catalog = id[2] as Dictionary<string, object>;
             if (catalog == null || catalog.Count != s.Models.Length) return false;
             foreach (var model in s.Models)
@@ -140,8 +149,18 @@ namespace BasaltTray
                     result.Phase = HandoffPhase.Restoring;
                     return result;
                 }
-                if (!s.Paused || s.Loaded || s.Active || data.ContainsKey("wake_sent")) return review;
-                if (state == "waiting_memory")
+                if (s.Loaded || s.Active) return review;
+                if (state == "waiting_model")
+                {
+                    // 多模型服务已接受唤醒。原权重仍未就绪，不把开放接单当成交接完成。
+                    if (s.Paused || !s.Multiple || !Object.Equals(Value(data, "wake_sent"), true) ||
+                        s.Find(result.OriginalModel).State != "unloaded") return review;
+                    result.Phase = HandoffPhase.Model;
+                    return result;
+                }
+                if (!s.Paused || data.ContainsKey("wake_sent")) return review;
+                if (state == "waiting_gpu") result.Phase = HandoffPhase.Gpu;
+                else if (state == "waiting_memory")
                 {
                     if (!(Value(data, "reload_mib") is int) || !(Value(data, "free_mib") is int)) return review;
                     int floor = (int)data["reload_mib"], free = (int)data["free_mib"];

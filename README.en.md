@@ -49,7 +49,7 @@ Running 30B+ local LLMs on a daily desktop workstation rarely fails at token gen
 
 ### 3. Process Identity Anti-Spoofing & ComfyUI GPU Handoff
 - **Kernel-Level Endpoint Verification**: Verifies executable path, process creation timestamp, `/v1/status` instance token, and same-PID loopback `web-port` listeners via `GetExtendedTcpTable` before issuing any control request (with built-in support for `//` JSONC comments and local `--api-key` / `--api-key-file` auth).
-- **ComfyUI handoff** keeps tray controls disabled while the GPU mutex or `gpu-reservation.json` indicates a reservation. With a compatible ComfyUI-MCP worker, the tray shows the last measured VRAM shortfall. Once the queue is idle and enough VRAM is free, the worker verifies the pause and restores the previous model. If the worker exits or the reservation cannot be verified, check the handoff in ComfyUI-MCP.
+- **ComfyUI handoff** keeps tray controls disabled while the GPU mutex or `gpu-reservation.json` indicates a reservation. ComfyUI-MCP checks the queue, GPU activity and ownership of the pause. Basalt sizes the load using current VRAM. On a multi-model server, **Load pending** means the service can accept requests while the previous model waits to load. If the worker exits or ownership is unclear, check the handoff in ComfyUI-MCP.
 
 ### 4. Built-in Minisign Cryptography, Atomic Engine Rollback & Seamless Tray Self-Update
 - **Cryptographically Verified Engine Upgrades**: Includes a self-contained C# implementation of `RFC 8032 Ed25519` + `RFC 7693 BLAKE2b-512` (Minisign) pinned to the official Basalt release public key, combined with single-handle `SHA-256` verification and pre-flight checks for NVIDIA driver major version, `uv.exe`, and disk space.
@@ -179,7 +179,7 @@ Environment variables can also provide fallback overrides (**Path Precedence: `p
 | 🟢 **Green** | **Ready** | Model resident in VRAM; displays VRAM, host RAM, GPU temperature, and auto-unload countdown |
 | 🔵 **Blue** | **Busy / Upgrading** | Running inference, switching weights, or applying an update; pausing waits for active generation to finish |
 | 🟠 **Amber** | **Paused / External Pause** | New requests blocked and VRAM freed; supports manual takeover wakeup when externally paused without an active GPU lock |
-| 🟣 **Purple** | **ComfyUI Handoff** | Shows who holds the GPU, the VRAM or queue wait, restoration progress, or a request to check the handoff. Controls stay disabled until release. |
+| 🟣 **Purple** | **ComfyUI Handoff** | Shows GPU or queue activity, a pending model load, restoration, or a request to check the handoff. Older workers can still report a VRAM shortfall. |
 | 🔴 **Red** | **Offline / Fault** | Start the engine with one click, check/apply offline engine updates, or inspect port identity conflicts |
 
 ### Setting Up OpenCode Dynamic Model Following (`basalt/tray-follow`)
