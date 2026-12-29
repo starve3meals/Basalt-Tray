@@ -479,10 +479,9 @@ namespace BasaltTray
                     Instance="test",Model=s.Model, Paused=true, Used=2180,Total=24463, Temperature=44,
                     RamUsedGiB=18.2, RamTotalGiB=63.4 },
                     "已释放约 20.0 GiB") { Receipt=new Claim {Since=100,Before=20480,After=0} };
-            var v3 = new View(Mode.Handoff,ActionKind.None,new Snapshot {
+            var v3 = View.Shared(new Snapshot {
                     Instance="test",Model=s.Model, Paused=true, Used=18200,Total=24463,Temperature=68,
-                    RamUsedGiB=29.5, RamTotalGiB=63.4 },
-                    "ComfyUI 正在接管显卡，等待交接完成");
+                    RamUsedGiB=29.5, RamTotalGiB=63.4 }, new HandoffStatus());
             try
             {
                 f.Theme(false);f.UpdateOptions(30,true);
@@ -543,6 +542,7 @@ namespace BasaltTray
                 f.Display(v3);
                 Check(!primary.IsEnabled,"交接时禁用控制");
                 Capture(f,"handoff");
+                HandoffPreviews(f);
                 var r=new Rig();
                 r.Data.Busy=true;r.Data.InFlight=1;
                 f.Display(r.Run(r.Look()));

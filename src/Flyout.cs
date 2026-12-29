@@ -736,7 +736,7 @@ namespace BasaltTray
             }
             else if (shown.Mode == Mode.Handoff)
             {
-                serviceState = I18n.T("显卡交接中", "GPU handoff");
+                serviceState = shown.Handoff.Caption;
             }
             else if (d.Busy || d.Loading || d.Starting)
             {
@@ -1128,7 +1128,9 @@ namespace BasaltTray
             label.Text = d.Loaded ? I18n.T("首选", "Prefer") : I18n.T("加载", "Load");
 
             string id = d.Model;
-            if (d.Multiple && !d.Loaded && !d.Loading)
+            if (d.Multiple && !d.Loaded && v.Mode == Mode.Handoff)
+                id = v.Handoff.OriginalModel ?? "";
+            else if (d.Multiple && !d.Loaded && !d.Loading)
             {
                 var preferred = d.Find(d.Selected);
                 id = preferred != null && preferred.Available ? d.Selected : "";
@@ -1143,7 +1145,7 @@ namespace BasaltTray
             {
                 tip += " · " + (available ? I18n.T("切换模型", "Switch model")
                     : work ? I18n.T("请等待当前操作完成", "Wait for current action to finish")
-                    : v.Mode == Mode.Handoff ? I18n.T("显卡交接中", "GPU handoff active")
+                    : v.Mode == Mode.Handoff ? v.Handoff.Detail
                     : d.Paused || d.Held ? I18n.T("恢复后可切换", "Resume service to switch")
                     : I18n.T("当前任务完成后可切换", "Available after active task finishes"));
             }
@@ -1178,7 +1180,7 @@ namespace BasaltTray
             switch (v.Mode)
             {
                 case Mode.External: return I18n.T("等待原程序恢复", "Waiting for external owner");
-                case Mode.Handoff: return I18n.T("由 ComfyUI 管理", "Managed by ComfyUI");
+                case Mode.Handoff: return v.Handoff.Detail;
                 case Mode.Draining:
                     return v.Data.Active
                         ? I18n.T("等待当前任务完成…", "Waiting for active task…")
@@ -1349,7 +1351,7 @@ namespace BasaltTray
                 default:
                     ShowBadge(v.Mode, v.Mode == Mode.Draining && d.Active ? I18n.T("暂停中", "Pausing") :
                         v.Mode == Mode.Busy ? (d.Loading ? I18n.T("加载中", "Loading") : I18n.T("推理中", "Generating")) :
-                        v.Mode == Mode.Handoff ? I18n.T("由 ComfyUI 管理", "ComfyUI Handoff") : null);
+                        v.Mode == Mode.Handoff ? v.Handoff.Badge : null);
                     switch (v.Action)
                     {
                         case ActionKind.Start: button = I18n.T("启动", "Start"); break;

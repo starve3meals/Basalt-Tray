@@ -339,6 +339,7 @@ namespace BasaltTray
                 Scenarios();
                 Protocol();
                 ColdStartScenarios();
+                HandoffScenarios();
                 ModelScenarios();
                 Links();
                 UpdaterScenarios();

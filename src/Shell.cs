@@ -155,7 +155,7 @@ namespace BasaltTray
                         : I18n.T("正在处理请求", "Generating…");
                     break;
                 case Mode.Handoff:
-                    hint = I18n.T("ComfyUI 正在使用显卡", "GPU reserved by ComfyUI");
+                    hint = value.Handoff.Detail;
                     break;
                 case Mode.Paused:
                     hint = I18n.T("模型已卸载，等待手动恢复", "Model unloaded, paused");
@@ -166,7 +166,9 @@ namespace BasaltTray
             }
             string ver = !String.IsNullOrEmpty(value.Data.EngineVersion) ? " v" + value.Data.EngineVersion : "";
             string head = I18n.IsEnglish ? "Basalt Tray" : Title;
-            string text = head + ver + "  ·  " + Flyout.Label(value.Mode) + "\n" + hint;
+            string status = value.Mode == Mode.Handoff ? value.Handoff.Badge : Flyout.Label(value.Mode);
+            string text = head + ver + "  ·  " + status + "\n" + hint;
+            if (value.Mode == Mode.Handoff && text.Length > 63) text = "Basalt · " + status + "\n" + hint;
             return text.Length <= 63 ? text : text.Substring(0,61) + "…";
         }
     }

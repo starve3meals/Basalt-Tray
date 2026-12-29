@@ -34,6 +34,9 @@ namespace BasaltTray
             internal View Run(View press=null) { return Engine.Step(press); }
             internal View Look() { return Engine.Step(null,false,true); }
             public bool Reserved { get { return Occupied; } }
+            internal HandoffStatus Handoff = new HandoffStatus();
+            /// <summary>返回测试设置的交接快照，不访问本机交接文件。</summary>
+            public HandoffStatus Describe(Snapshot data, long now) { return Handoff; }
             public IDisposable TryAcquire()
             {
                 Locks++;

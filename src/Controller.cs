@@ -199,6 +199,7 @@ namespace BasaltTray
         internal ActionKind Action;
         internal Snapshot Data;
         internal string Detail;
+        internal HandoffStatus Handoff;
         internal string Target;
         internal Claim Receipt;
         internal bool Confirmed { get; private set; }
@@ -287,6 +288,12 @@ namespace BasaltTray
         {
             Mode = mode; Action = action; Data = data ?? new Snapshot(); Detail = detail;
         }
+        /// <summary>只读交接视图，保留结构化快照供即时切换语言。</summary>
+        internal static View Shared(Snapshot data, HandoffStatus status)
+        {
+            return new View(Mode.Handoff, ActionKind.None, data, status.Detail) { Handoff = status };
+        }
+
         internal static View Error(string detail)
         {
             return new View(Mode.Fault, ActionKind.None, null, detail);
@@ -426,6 +433,8 @@ namespace BasaltTray
     {
         IDisposable TryAcquire();
         bool Reserved { get; }
+        /// <summary>在已确认交接受限后，按当前服务快照和 UTC 秒数读取展示状态。</summary>
+        HandoffStatus Describe(Snapshot data, long now);
     }
 
     // 仅与已安装 MCP 共用它的短时互斥协议。绝不代写或删除它的恢复记录。
@@ -449,17 +458,27 @@ namespace BasaltTray
             }
         }
 
+        private bool ExternalMutex()
+        {
+            // 轮询只打开已有句柄。MCP 使用零等待互斥锁，平时抢锁会让它误报显卡忙。
+            Mutex existing;
+            if (acquired || !Mutex.TryOpenExisting(Paths.GpuLock, out existing)) return false;
+            existing.Dispose();
+            return true;
+        }
+
+        /// <summary>读取同一次服务快照对应的交接进度，只影响提示，不参与显卡锁定判定。</summary>
+        public HandoffStatus Describe(Snapshot data, long now)
+        {
+            return HandoffStatus.Read(Paths.Handoff, ExternalMutex(), data, now);
+        }
+
         /// <summary>若本机 MCP 正在运行或留有交接记录则为真。无法核实文件时抛出访问错误。</summary>
         public bool Reserved
         {
             get
             {
-                // 轮询只打开已有句柄。MCP 使用零等待互斥锁，平时抢锁会让它误报显卡忙。
-                Mutex existing;
-                if (!acquired && Mutex.TryOpenExisting(Paths.GpuLock, out existing))
-                {
-                    existing.Dispose(); return true;
-                }
+                if (ExternalMutex()) return true;
                 try { File.GetAttributes(Paths.Handoff); return true; }
                 catch (FileNotFoundException) { return false; }
                 catch (DirectoryNotFoundException) { return false; }
@@ -501,8 +520,7 @@ namespace BasaltTray
         private View Shared(Snapshot s)
         {
             AttachKnownVersion(s);
-            return new View(Mode.Handoff, ActionKind.None, s,
-                I18n.T("ComfyUI 正在接管显卡，等待交接完成", "GPU reserved by ComfyUI, waiting for handoff"));
+            return View.Shared(s, guard.Describe(s, seconds()));
         }
 
         private void AttachKnownVersion(Snapshot s)
@@ -602,7 +620,7 @@ namespace BasaltTray
             if (previous.Mode == Mode.Fault)
                 return View.Error(I18n.RelocalizeText(previous.Detail));
             if (previous.Mode == Mode.Handoff)
-                return Shared(previous.Data);
+                return View.Shared(previous.Data, previous.Handoff);
             if (!previous.Data.Online && previous.Mode == Mode.Starting && String.IsNullOrEmpty(previous.Data.EngineVersion))
                 return new View(Mode.Starting, ActionKind.None, previous.Data,
                     I18n.T("正在核对服务状态…", "Checking service status…"));
